@@ -1,12 +1,12 @@
-const CACHE_NAME = "house-keeping-v2";
+const CACHE_NAME = "house-keeping-v3";
 const ASSETS = [
-  "./?v=2",
+  "./?v=3",
   "./",
   "./index.html",
-  "./styles.css?v=2",
-  "./app.js?v=2",
-  "./manifest.webmanifest?v=2",
-  "./icon.svg?v=2",
+  "./styles.css?v=3",
+  "./app.js?v=3",
+  "./manifest.webmanifest?v=3",
+  "./icon.svg?v=3",
   "./sw.js"
 ];
 

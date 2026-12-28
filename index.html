@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#0f3b34" />
     <meta name="description" content="هاوس كيبنك - نضافة مكاتب الميناء" />
     <title>هاوس كيبنك</title>
-    <link rel="icon" href="icon.svg?v=2" type="image/svg+xml" />
-    <link rel="manifest" href="manifest.webmanifest?v=2" />
-    <link rel="stylesheet" href="styles.css?v=2" />
+    <link rel="icon" href="icon.svg?v=3" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest?v=3" />
+    <link rel="stylesheet" href="styles.css?v=3" />
   </head>
   <body>
     <main class="app-shell">
@@ -54,14 +54,19 @@
 
       <!-- اختيار العامل -->
       <section id="staffGate" class="card gate" aria-label="اختيار العامل" hidden>
-        <h2 class="gate-title">انت مين؟</h2>
-        <p class="gate-hint">اختار اسمك من القائمة، ولو مش موجود اكتبه.</p>
+        <h2 class="gate-title">اختار اسمك</h2>
+        <p class="gate-hint">دوس على اسمك من القائمة عشان تدخل.</p>
         <div id="staffGateList" class="staff-gate-list"></div>
-        <form id="staffAddForm" class="form inline-form">
-          <input id="staffAddInput" class="text-input" type="text" autocomplete="off" placeholder="اكتب اسمك" />
-          <button class="primary-button" type="submit">إضافة</button>
-        </form>
         <button id="staffGateBackButton" class="link-button" type="button">رجوع</button>
+      </section>
+
+      <!-- اختيار المكان -->
+      <section id="placeGate" class="card gate" aria-label="اختيار المكان" hidden>
+        <h2 class="gate-title">هتشتغل على فين؟</h2>
+        <p class="gate-hint" id="placeGateHint">اختار المكان اللي هتشتغل عليه، أو روح لشغلك الموزّع عليك.</p>
+        <div id="placeGateList" class="staff-gate-list"></div>
+        <button id="placeGateSkipButton" class="primary-button full-button" type="button">روح لشغلي</button>
+        <button id="placeGateBackButton" class="link-button" type="button">رجوع للأسماء</button>
       </section>
 
       <!-- الشاشة الرئيسية -->
@@ -109,62 +114,86 @@
         <!-- الإعدادات -->
         <div id="tabSettings" class="tab-panel" hidden>
           <div class="card settings-card">
-            <h2 class="section-title">المباني والمكاتب</h2>
-            <div id="buildingList" class="building-list"></div>
-            <h3 class="sub-title">إضافة مبنى</h3>
-            <form id="buildingForm" class="form">
+            <h2 class="section-title">إضافة مكان</h2>
+            <p class="hint-text">اكتب اسم المكان زي ما انت بتقوله: «المطعم»، «أوضة الكتبة»، «مبنى أربعة». تقدر تضيف كذا اسم مرة واحدة، كل اسم في سطر.</p>
+            <form id="placeAddForm" class="form">
               <label class="field">
-                <span>اسم المبنى</span>
-                <input id="buildingNameInput" class="text-input" type="text" autocomplete="off" placeholder="مثال: مبنى الإدارة" />
+                <span>اسم المكان</span>
+                <textarea id="placeNameInput" class="text-input" rows="2" autocomplete="off" placeholder="المطعم"></textarea>
               </label>
               <div class="field-row">
                 <label class="field">
-                  <span>عدد الأدوار</span>
-                  <input id="buildingFloorsInput" class="text-input" type="number" min="1" max="40" inputmode="numeric" value="2" />
+                  <span>النوع</span>
+                  <select id="placeTypeInput" class="text-input">
+                    <option value="مكتب">مكتب</option>
+                    <option value="مبنى">مبنى</option>
+                    <option value="مطعم">مطعم</option>
+                    <option value="أوضة">أوضة</option>
+                    <option value="حمام">حمام</option>
+                    <option value="أخرى">أخرى</option>
+                  </select>
                 </label>
                 <label class="field">
-                  <span>مكاتب في الدور</span>
-                  <input id="buildingOfficesInput" class="text-input" type="number" min="1" max="60" inputmode="numeric" value="4" />
+                  <span>المبنى (اختياري)</span>
+                  <select id="placeBuildingInput" class="text-input"></select>
                 </label>
               </div>
               <label class="field">
-                <span>أول رقم في الدور الأول</span>
-                <input id="buildingStartInput" class="text-input" type="number" min="1" max="999" inputmode="numeric" value="1" />
+                <span>ملاحظة (اختياري)</span>
+                <input id="placeNoteInput" class="text-input" type="text" autocomplete="off" placeholder="مثال: الدور التاني" />
               </label>
-              <button class="primary-button" type="submit">إضافة المبنى</button>
-            </form>
-            <h3 class="sub-title">إضافة مكتب واحد</h3>
-            <form id="officeForm" class="form">
-              <div class="field-row">
-                <label class="field">
-                  <span>المبنى</span>
-                  <select id="officeBuildingSelect" class="text-input"></select>
-                </label>
-                <label class="field">
-                  <span>الدور</span>
-                  <input id="officeFloorInput" class="text-input" type="number" min="0" max="40" inputmode="numeric" value="1" />
-                </label>
-              </div>
-              <label class="field">
-                <span>اسم المكتب</span>
-                <input id="officeNameInput" class="text-input" type="text" autocomplete="off" placeholder="مثال: مكتب المدير" />
-              </label>
-              <button class="primary-button" type="submit">إضافة المكتب</button>
+              <button class="primary-button" type="submit">إضافة المكان</button>
             </form>
           </div>
 
           <div class="card settings-card">
-            <h2 class="section-title">عمال النضافة</h2>
+            <div class="section-head">
+              <h2 class="section-title">الأماكن</h2>
+              <span class="count-pill" id="placesCount"></span>
+            </div>
+            <div id="placeManageList" class="place-manage-list"></div>
+          </div>
+
+          <div class="card settings-card">
+            <div class="section-head">
+              <h2 class="section-title">التوزيع</h2>
+              <span class="count-pill warn" id="unassignedCount"></span>
+            </div>
+            <p class="hint-text">اختار العامل، وعلّم الأماكن اللي بيشتغل عليها، واحفظ مرة واحدة.</p>
+            <label class="field">
+              <span>العامل</span>
+              <select id="assignWorkerSelect" class="text-input"></select>
+            </label>
+            <div id="assignPlaceList" class="checklist"></div>
+            <button id="assignSaveButton" class="primary-button full-button" type="button">حفظ التوزيع</button>
+          </div>
+
+          <div class="card settings-card">
+            <div class="section-head">
+              <h2 class="section-title">العمال</h2>
+              <span class="count-pill" id="staffCount"></span>
+            </div>
+            <p class="hint-text">ضيف أسماء العمال مرة واحدة، كل اسم في سطر، وهما بس اللي هيظهروا في شاشة الدخول.</p>
+            <form id="staffAddForm" class="form">
+              <textarea id="staffAddInput" class="text-input" rows="2" autocomplete="off" placeholder="حسن&#10;سيد&#10;محمود"></textarea>
+              <button class="primary-button" type="submit">إضافة الأسماء</button>
+            </form>
             <div id="staffManageList" class="staff-manage-list"></div>
-            <form id="staffManageForm" class="form inline-form">
-              <input id="staffManageInput" class="text-input" type="text" autocomplete="off" placeholder="اسم العامل" />
+          </div>
+
+          <div class="card settings-card">
+            <h2 class="section-title">المباني (اختياري)</h2>
+            <p class="hint-text">لو عايز تجمّع الأماكن تحت مبنى. مش لازم تستخدمها.</p>
+            <div id="buildingList" class="building-list"></div>
+            <form id="buildingForm" class="form inline-form">
+              <input id="buildingNameInput" class="text-input" type="text" autocomplete="off" placeholder="اسم المبنى" />
               <button class="primary-button" type="submit">إضافة</button>
             </form>
           </div>
 
           <div class="card settings-card">
             <h2 class="section-title">بنود التشيك ليست</h2>
-            <p class="hint-text">دي البنود اللي بتظهر لكل مكتب في كل دورة نضافة.</p>
+            <p class="hint-text">دي البنود اللي بتظهر لكل مكان في كل دورة نضافة.</p>
             <div id="checklistManageList" class="checklist-manage-list"></div>
             <form id="checklistAddForm" class="form inline-form">
               <input id="checklistAddInput" class="text-input" type="text" autocomplete="off" placeholder="بند جديد" />
@@ -192,17 +221,17 @@
             <button id="clearDemoButton" class="ghost-button danger full-button" type="button">مسح البيانات التجريبية</button>
           </div>
 
-          <button id="logoutButton" class="link-button danger" type="button">خروج من الحساب</button>
+          <button id="logoutButton" class="link-button danger" type="button">تسجيل خروج</button>
           <p class="version-line" id="versionLine"></p>
         </div>
       </section>
     </main>
 
-    <!-- شيت المكتب -->
+    <!-- شيت المكان -->
     <div id="officeSheetBackdrop" class="sheet-backdrop" hidden>
       <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="officeSheetTitle">
         <div class="sheet-head">
-          <h2 id="officeSheetTitle">المكتب</h2>
+          <h2 id="officeSheetTitle">المكان</h2>
           <button id="officeSheetClose" class="sheet-close" type="button" aria-label="إغلاق">×</button>
         </div>
         <div id="officeSheetBody" class="sheet-body"></div>
@@ -220,6 +249,23 @@
       </div>
     </div>
 
+    <!-- تأكيد -->
+    <div id="confirmBackdrop" class="sheet-backdrop" hidden>
+      <div class="sheet confirm-sheet" role="dialog" aria-modal="true" aria-labelledby="confirmText">
+        <div class="sheet-head">
+          <h2>تأكيد</h2>
+          <button id="confirmCancelX" class="sheet-close" type="button" aria-label="إغلاق">×</button>
+        </div>
+        <div class="sheet-body">
+          <p id="confirmText" class="confirm-text"></p>
+          <div class="form-actions">
+            <button id="confirmYes" class="primary-button danger-button" type="button">أيوه</button>
+            <button id="confirmNo" class="secondary-button" type="button">لا</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="updateBanner" class="update-banner" role="status" aria-live="polite" hidden>
       <p id="updateBannerText" class="update-banner-text"></p>
       <div class="update-banner-actions">
@@ -228,6 +274,6 @@
       </div>
     </div>
 
-    <script src="app.js?v=2"></script>
+    <script src="app.js?v=3"></script>
   </body>
 </html>

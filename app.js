@@ -1,10 +1,8 @@
 "use strict";
 
 // ===== النسخة والتحديث =====
-// الرقم ده بيتكتب تلقائيًا وقت بناء الـ APK، وبيستخدم للمقارنة بإشعار التحديث.
 const ANDROID_BUILD_NUMBER = "__ANDROID_BUILD_NUMBER__";
-// نسخة الملفات اللي شغالة دلوقتي. لازم تتغير مع CACHE_NAME في sw.js ومع ?v= في index.html.
-const APP_VERSION = "2";
+const APP_VERSION = "3";
 const UPDATE_DISMISSED_STORAGE_KEY = "houseKeepingUpdateDismissedV1";
 const LATEST_RELEASE_API_URL =
   "https://api.github.com/repos/abrahammohamed143-bit/house-keeping/releases/latest";
@@ -18,6 +16,7 @@ const DEFAULT_PIN = "4060";
 const MAX_PHOTO_SIDE = 900;
 const PHOTO_QUALITY = 0.62;
 const ROUND_KEEP_DAYS = 45;
+const STATE_VERSION = 3;
 
 const STATUS_META = {
   idle: { label: "مش مجدول النهارده", cls: "status-idle" },
@@ -28,6 +27,7 @@ const STATUS_META = {
 };
 
 const DAY_NAMES = ["الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
+const PLACE_TYPES = ["مكتب", "مبنى", "مطعم", "أوضة", "حمام", "أخرى"];
 
 const DEFAULT_CHECKLIST = [
   "المكاتب والترابيز",
@@ -46,13 +46,15 @@ const ISSUE_KINDS = ["عطل", "مستلزمات خلصت", "نضافة زياد
 
 // ===== حالة التطبيق =====
 let state = null;
-let session = { role: "", cleanerId: "", authed: false };
+let session = { role: "", cleanerId: "", authed: false, placePicked: false };
 let activeTab = "board";
 let boardFilter = "all";
 let reportFilter = "today";
 let activeOfficeId = null;
 let pendingPhoto = "";
 let messageTimer = null;
+let confirmResolver = null;
+let assignSelection = {};
 
 function uid(prefix) {
   return (prefix || "id") + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
@@ -60,10 +62,7 @@ function uid(prefix) {
 
 function todayKey(date) {
   const d = date || new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return y + "-" + m + "-" + day;
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
 function dateKeyFromOffset(daysBack) {
@@ -95,12 +94,16 @@ function formatDateShort(dateKey) {
   return DAY_NAMES[d.getDay()] + " " + parts[2] + "/" + parts[1];
 }
 
+function todayKeyFromIso(iso) {
+  return iso ? todayKey(new Date(iso)) : todayKey();
+}
+
 function emptyState() {
   return {
-    v: 1,
+    v: STATE_VERSION,
     settings: { pin: DEFAULT_PIN, demo: false },
     buildings: [],
-    offices: [],
+    places: [],
     cleaners: [],
     checklist: DEFAULT_CHECKLIST.map((label) => ({ id: uid("item"), label: label })),
     rounds: {},
@@ -109,30 +112,39 @@ function emptyState() {
   };
 }
 
-function makeOffice(name, buildingId, floor, schedule, cleanerId) {
+function makePlace(name, options) {
+  const opts = options || {};
   return {
-    id: uid("office"),
-    name: name,
-    buildingId: buildingId,
-    floor: floor,
-    schedule: schedule || { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] },
-    cleanerId: cleanerId || null,
+    id: uid("place"),
+    name: String(name).trim(),
+    note: opts.note ? String(opts.note).trim() : "",
+    type: opts.type || "مكتب",
+    buildingId: opts.buildingId || null,
+    floor: opts.floor || 0,
+    schedule: opts.schedule || { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] },
+    cleanerId: opts.cleanerId || null,
+    order: typeof opts.order === "number" ? opts.order : 0,
   };
 }
 
-// بيانات تجريبية: ١٠ مكاتب في مبنى واحد، من غير عمال — العمال بيضيفهم المدير بنفسه.
+// بيانات تجريبية بأسماء زي اللي هو بيقولها، والعمال بيضيفهم المدير.
 function buildDemoState() {
   const fresh = emptyState();
   fresh.settings.demo = true;
   const building = { id: uid("bld"), name: "مبنى الإدارة" };
   fresh.buildings = [building];
-  fresh.cleaners = [];
-  for (let floor = 1; floor <= 2; floor += 1) {
-    for (let i = 1; i <= 5; i += 1) {
-      const name = "مكتب " + (floor * 100 + i);
-      fresh.offices.push(makeOffice(name, building.id, floor, { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] }, null));
-    }
-  }
+  const demoPlaces = [
+    { name: "مبنى الإدارة", type: "مبنى", note: "الدور الأرضي" },
+    { name: "المطعم", type: "مطعم", note: "" },
+    { name: "أوضة الكتبة", type: "أوضة", note: "" },
+    { name: "أوضة السوبرفايزرات", type: "أوضة", note: "" },
+    { name: "حمام الدور الأرضي", type: "حمام", note: "" },
+  ];
+  demoPlaces.forEach((place, index) => {
+    fresh.places.push(
+      makePlace(place.name, { type: place.type, note: place.note, buildingId: building.id, order: index })
+    );
+  });
   return fresh;
 }
 
@@ -146,6 +158,34 @@ function readJson(key, fallback) {
   }
 }
 
+function migrateState(stored) {
+  const next = Object.assign(emptyState(), stored);
+  next.settings = Object.assign({ pin: DEFAULT_PIN, demo: false }, stored.settings || {});
+  next.buildings = Array.isArray(stored.buildings) ? stored.buildings : [];
+  next.cleaners = Array.isArray(stored.cleaners) ? stored.cleaners : [];
+  next.checklist =
+    Array.isArray(stored.checklist) && stored.checklist.length ? stored.checklist : emptyState().checklist;
+  next.rounds = stored.rounds && typeof stored.rounds === "object" ? stored.rounds : {};
+  next.history = Array.isArray(stored.history) ? stored.history : [];
+  next.issues = Array.isArray(stored.issues) ? stored.issues : [];
+
+  const rawPlaces = Array.isArray(stored.places) ? stored.places : Array.isArray(stored.offices) ? stored.offices : [];
+  next.places = rawPlaces.map((place, index) => ({
+    id: place.id || uid("place"),
+    name: place.name || "مكان",
+    note: place.note || "",
+    type: place.type || "مكتب",
+    buildingId: place.buildingId || null,
+    floor: place.floor || 0,
+    schedule: place.schedule || { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] },
+    cleanerId: place.cleanerId || null,
+    order: typeof place.order === "number" ? place.order : index,
+  }));
+  delete next.offices;
+  next.v = STATE_VERSION;
+  return next;
+}
+
 function loadState() {
   const stored = readJson(STORAGE_KEY, null);
   if (!stored || typeof stored !== "object") {
@@ -153,15 +193,8 @@ function loadState() {
     saveState();
     return;
   }
-  state = Object.assign(emptyState(), stored);
-  state.settings = Object.assign({ pin: DEFAULT_PIN, demo: false }, stored.settings || {});
-  state.buildings = Array.isArray(stored.buildings) ? stored.buildings : [];
-  state.offices = Array.isArray(stored.offices) ? stored.offices : [];
-  state.cleaners = Array.isArray(stored.cleaners) ? stored.cleaners : [];
-  state.checklist = Array.isArray(stored.checklist) && stored.checklist.length ? stored.checklist : emptyState().checklist;
-  state.rounds = stored.rounds && typeof stored.rounds === "object" ? stored.rounds : {};
-  state.history = Array.isArray(stored.history) ? stored.history : [];
-  state.issues = Array.isArray(stored.issues) ? stored.issues : [];
+  state = migrateState(stored);
+  saveState();
 }
 
 function saveState() {
@@ -177,7 +210,12 @@ function saveState() {
 function loadSession() {
   const stored = readJson(SESSION_KEY, null);
   if (stored && (stored.role === "manager" || stored.role === "staff")) {
-    session = { role: stored.role, cleanerId: stored.cleanerId || "", authed: !!stored.authed };
+    session = {
+      role: stored.role,
+      cleanerId: stored.cleanerId || "",
+      authed: !!stored.authed,
+      placePicked: !!stored.placePicked,
+    };
   }
 }
 
@@ -185,13 +223,13 @@ function saveSession() {
   try {
     localStorage.setItem(SESSION_KEY, JSON.stringify(session));
   } catch {
-    /* مش مشكلة، هيسأله تاني */
+    /* مش مشكلة */
   }
 }
 
 // ===== مساعدات =====
-function findOffice(officeId) {
-  return state.offices.find((office) => office.id === officeId) || null;
+function findOffice(placeId) {
+  return state.places.find((place) => place.id === placeId) || null;
 }
 
 function findBuilding(buildingId) {
@@ -202,26 +240,36 @@ function findCleaner(cleanerId) {
   return state.cleaners.find((cleaner) => cleaner.id === cleanerId) || null;
 }
 
-function buildingNameOf(office) {
-  const building = findBuilding(office.buildingId);
-  return building ? building.name : "مبنى محذوف";
+function buildingNameOf(place) {
+  const building = place.buildingId ? findBuilding(place.buildingId) : null;
+  return building ? building.name : "";
 }
 
 function cleanerNameOf(cleanerId) {
   const cleaner = findCleaner(cleanerId);
-  return cleaner ? cleaner.name : "غير موزّع";
+  return cleaner ? cleaner.name : "مش موزّع";
 }
 
-function isScheduledOn(office, dateKey) {
-  const schedule = office.schedule || { type: "daily", days: [] };
+function sortedPlaces() {
+  return state.places.slice().sort((a, b) => {
+    const orderA = typeof a.order === "number" ? a.order : 0;
+    const orderB = typeof b.order === "number" ? b.order : 0;
+    if (orderA !== orderB) {
+      return orderA - orderB;
+    }
+    return a.name.localeCompare(b.name, "ar", { numeric: true });
+  });
+}
+
+function isScheduledOn(place, dateKey) {
+  const schedule = place.schedule || { type: "daily", days: [] };
   if (schedule.type === "off") {
     return false;
   }
   if (schedule.type === "daily") {
     return true;
   }
-  const day = weekdayOf(dateKey);
-  return Array.isArray(schedule.days) && schedule.days.indexOf(day) !== -1;
+  return Array.isArray(schedule.days) && schedule.days.indexOf(weekdayOf(dateKey)) !== -1;
 }
 
 function scheduleLabel(schedule) {
@@ -238,7 +286,7 @@ function scheduleLabel(schedule) {
   return days.map((day) => DAY_NAMES[day]).join("، ");
 }
 
-// ===== دورات التنظيف =====
+// ===== الدورات =====
 function pruneRounds() {
   const keep = {};
   for (let i = 0; i < ROUND_KEEP_DAYS; i += 1) {
@@ -250,7 +298,7 @@ function pruneRounds() {
   state.rounds = keep;
 }
 
-function getRound(officeId, dateKey, create) {
+function getRound(placeId, dateKey, create) {
   const key = dateKey || todayKey();
   if (!state.rounds[key]) {
     if (!create) {
@@ -258,72 +306,71 @@ function getRound(officeId, dateKey, create) {
     }
     state.rounds[key] = {};
   }
-  let round = state.rounds[key][officeId];
+  let round = state.rounds[key][placeId];
   if (!round && create) {
-    const office = findOffice(officeId);
+    const place = findOffice(placeId);
     round = {
-      status: office && isScheduledOn(office, key) ? "dirty" : "idle",
-      cleanerId: office ? office.cleanerId : null,
+      status: place && isScheduledOn(place, key) ? "dirty" : "idle",
+      cleanerId: place ? place.cleanerId : null,
       checklist: {},
       startedAt: "",
       finishedAt: "",
     };
-    state.rounds[key][officeId] = round;
+    state.rounds[key][placeId] = round;
   }
   return round || null;
 }
 
-function officeStatusToday(office) {
-  const round = getRound(office.id, todayKey(), true);
+function placeStatusToday(place) {
+  const round = getRound(place.id, todayKey(), true);
   return round ? round.status : "idle";
 }
 
 function checklistProgress(round) {
-  const items = state.checklist;
   let done = 0;
-  items.forEach((item) => {
+  state.checklist.forEach((item) => {
     if (round && round.checklist && round.checklist[item.id]) {
       done += 1;
     }
   });
-  return { done: done, total: items.length };
+  return { done: done, total: state.checklist.length };
 }
 
-// ===== عمليات على البيانات =====
-function canWork(office) {
+// ===== عمليات =====
+function canWork(place) {
   if (session.role === "manager") {
     return true;
   }
-  if (!office.cleanerId) {
+  if (!place.cleanerId) {
     return true;
   }
-  return office.cleanerId === session.cleanerId;
+  return place.cleanerId === session.cleanerId;
 }
 
-function startCleaning(officeId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function startCleaning(placeId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  const round = getRound(officeId, todayKey(), true);
+  const round = getRound(placeId, todayKey(), true);
   round.status = "cleaning";
   round.startedAt = new Date().toISOString();
   round.finishedAt = "";
   round.checklist = {};
-  if (!office.cleanerId && session.role === "staff") {
-    office.cleanerId = session.cleanerId;
+  if (!place.cleanerId && session.role === "staff") {
+    place.cleanerId = session.cleanerId;
   }
-  round.cleanerId = office.cleanerId || round.cleanerId || null;
+  round.cleanerId = place.cleanerId || round.cleanerId || null;
   saveState();
-  showMessage("بدأت النضافة على " + office.name + ". التشيك ليست اتفضّت.");
+  showMessage("بدأت النضافة على " + place.name + ". التشيك ليست اتفضّت.");
 }
 
-function toggleChecklistItem(officeId, itemId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function toggleChecklistItem(placeId, itemId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  const round = getRound(officeId, todayKey(), true);
+  const round = getRound(placeId, todayKey(), true);
   if (round.status === "idle") {
     round.status = "dirty";
   }
@@ -331,8 +378,8 @@ function toggleChecklistItem(officeId, itemId) {
     round.status = "cleaning";
     round.startedAt = new Date().toISOString();
     round.checklist = {};
-    if (!office.cleanerId && session.role === "staff") {
-      office.cleanerId = session.cleanerId;
+    if (!place.cleanerId && session.role === "staff") {
+      place.cleanerId = session.cleanerId;
     }
   }
   if (!round.checklist) {
@@ -346,24 +393,24 @@ function toggleChecklistItem(officeId, itemId) {
   saveState();
 }
 
-function finishCleaning(officeId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function finishCleaning(placeId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  const round = getRound(officeId, todayKey(), true);
+  const round = getRound(placeId, todayKey(), true);
   const progress = checklistProgress(round);
   round.status = "ready";
   round.finishedAt = new Date().toISOString();
-  const cleanerId = office.cleanerId || round.cleanerId || (session.role === "staff" ? session.cleanerId : "");
+  const cleanerId = place.cleanerId || round.cleanerId || (session.role === "staff" ? session.cleanerId : "");
   const startedAt = round.startedAt || round.finishedAt;
   const minutes = Math.max(1, Math.round((new Date(round.finishedAt) - new Date(startedAt)) / 60000));
   state.history.unshift({
     id: uid("log"),
-    officeId: office.id,
-    officeName: office.name,
-    buildingName: buildingNameOf(office),
-    floor: office.floor,
+    officeId: place.id,
+    officeName: place.name,
+    buildingName: buildingNameOf(place),
+    floor: place.floor,
     cleanerId: cleanerId,
     cleanerName: cleanerId ? cleanerNameOf(cleanerId) : "غير موزّع",
     date: todayKey(),
@@ -376,76 +423,93 @@ function finishCleaning(officeId) {
     inspectedBy: "",
   });
   saveState();
-  showMessage("تم تسجيل نضافة " + office.name + " (" + progress.done + " من " + progress.total + " بنود).");
+  showMessage("تم تسجيل نضافة " + place.name + " (" + progress.done + " من " + progress.total + " بنود).");
 }
 
-function inspectOffice(officeId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function inspectOffice(placeId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  const round = getRound(officeId, todayKey(), true);
+  const round = getRound(placeId, todayKey(), true);
   round.status = "inspected";
-  const log = state.history.find((entry) => entry.officeId === officeId && entry.date === todayKey());
+  const log = state.history.find((entry) => entry.officeId === placeId && entry.date === todayKey());
   if (log) {
     log.inspectedAt = new Date().toISOString();
     log.inspectedBy = session.role === "manager" ? "المدير" : cleanerNameOf(session.cleanerId);
   }
   saveState();
-  showMessage("تم فحص " + office.name + " واعتماده.");
+  showMessage("تم فحص " + place.name + " واعتماده.");
 }
 
-function reopenOffice(officeId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function reopenOffice(placeId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  const round = getRound(officeId, todayKey(), true);
+  const round = getRound(placeId, todayKey(), true);
   round.status = "dirty";
   round.startedAt = "";
   round.finishedAt = "";
   round.checklist = {};
   saveState();
-  showMessage("رجّعت " + office.name + " محتاج نضافة بدورة جديدة.");
+  showMessage("رجّعت " + place.name + " محتاج نضافة بدورة جديدة.");
 }
 
-function assignOffice(officeId, cleanerId) {
-  const office = findOffice(officeId);
-  if (!office) {
+function assignPlace(placeId, cleanerId) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  office.cleanerId = cleanerId || null;
-  const round = getRound(officeId, todayKey(), false);
+  place.cleanerId = cleanerId || null;
+  const round = getRound(placeId, todayKey(), false);
   if (round) {
-    round.cleanerId = office.cleanerId;
+    round.cleanerId = place.cleanerId;
   }
   saveState();
-  showMessage(cleanerId ? "اتوزّع " + office.name + " على " + cleanerNameOf(cleanerId) : "اتشال التوزيع من " + office.name);
 }
 
-function setSchedule(officeId, schedule) {
-  const office = findOffice(officeId);
-  if (!office) {
+function assignMany(cleanerId, placeIds) {
+  const ids = placeIds || [];
+  state.places.forEach((place) => {
+    const shouldAssign = ids.indexOf(place.id) !== -1;
+    if (shouldAssign) {
+      place.cleanerId = cleanerId;
+    } else if (place.cleanerId === cleanerId) {
+      place.cleanerId = null;
+    }
+    const round = getRound(place.id, todayKey(), false);
+    if (round) {
+      round.cleanerId = place.cleanerId;
+    }
+  });
+  saveState();
+  showMessage("اتحفظ التوزيع: " + ids.length + " مكان على " + cleanerNameOf(cleanerId) + ".");
+}
+
+function setSchedule(placeId, schedule) {
+  const place = findOffice(placeId);
+  if (!place) {
     return;
   }
-  office.schedule = schedule;
-  const round = getRound(officeId, todayKey(), false);
-  if (round && round.status === "idle" && isScheduledOn(office, todayKey())) {
+  place.schedule = schedule;
+  const round = getRound(placeId, todayKey(), false);
+  if (round && round.status === "idle" && isScheduledOn(place, todayKey())) {
     round.status = "dirty";
   }
   saveState();
 }
 
 function addIssue(payload) {
-  const office = findOffice(payload.officeId);
-  if (!office) {
+  const place = findOffice(payload.officeId);
+  if (!place) {
     return false;
   }
   state.issues.unshift({
     id: uid("issue"),
-    officeId: office.id,
-    officeName: office.name,
-    buildingName: buildingNameOf(office),
+    officeId: place.id,
+    officeName: place.name,
+    buildingName: buildingNameOf(place),
     kind: payload.kind,
     text: payload.text,
     photo: payload.photo || "",
@@ -456,7 +520,7 @@ function addIssue(payload) {
     closedBy: "",
   });
   saveState();
-  showMessage("تم تسجيل البلاغ على " + office.name + ".");
+  showMessage("تم تسجيل البلاغ على " + place.name + ".");
   return true;
 }
 
@@ -472,69 +536,125 @@ function closeIssue(issueId) {
   showMessage("اتقفل البلاغ.");
 }
 
-function addBuilding(name, floors, perFloor, startNumber) {
-  const building = { id: uid("bld"), name: name };
-  state.buildings.push(building);
-  let counter = 0;
-  for (let floor = 1; floor <= floors; floor += 1) {
-    for (let i = 0; i < perFloor; i += 1) {
-      const number = startNumber + (floor - 1) * 100 + counter;
-      state.offices.push(makeOffice("مكتب " + number, building.id, floor, { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] }, null));
-      counter += 1;
-    }
-  }
-  saveState();
-  showMessage("اتضاف " + name + " بعدد " + floors * perFloor + " مكتب.");
+// اسم واحد أو كذا اسم في سطر واحد
+function splitNames(text) {
+  return String(text || "")
+    .split(/[\n,،]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
 }
 
-function addSingleOffice(buildingId, floor, name) {
-  if (!findBuilding(buildingId)) {
+function addPlaces(rawText, type, buildingId, note) {
+  const names = splitNames(rawText);
+  if (!names.length) {
+    showMessage("اكتب اسم المكان الأول.", true);
+    return 0;
+  }
+  let added = 0;
+  let order = state.places.length;
+  names.forEach((name) => {
+    const exists = state.places.some((place) => place.name === name);
+    if (exists) {
+      return;
+    }
+    state.places.push(makePlace(name, { type: type, buildingId: buildingId, note: note, order: order }));
+    order += 1;
+    added += 1;
+  });
+  saveState();
+  if (!added) {
+    showMessage("الأسماء دي موجودة بالفعل.", true);
+    return 0;
+  }
+  showMessage("اتضاف " + added + (added === 1 ? " مكان." : " أماكن."));
+  return added;
+}
+
+function renamePlace(placeId, name) {
+  const place = findOffice(placeId);
+  const trimmed = String(name || "").trim();
+  if (!place || trimmed.length < 1) {
     return false;
   }
-  state.offices.push(makeOffice(name, buildingId, floor, { type: "daily", days: [0, 1, 2, 3, 4, 5, 6] }, null));
+  place.name = trimmed;
   saveState();
-  showMessage("اتضاف " + name + ".");
   return true;
+}
+
+function movePlace(placeId, direction) {
+  const list = sortedPlaces();
+  const index = list.findIndex((place) => place.id === placeId);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= list.length) {
+    return;
+  }
+  const temp = list[index];
+  list[index] = list[target];
+  list[target] = temp;
+  list.forEach((place, position) => {
+    place.order = position;
+  });
+  saveState();
+}
+
+function removePlace(placeId) {
+  const place = findOffice(placeId);
+  state.places = state.places.filter((item) => item.id !== placeId);
+  saveState();
+  showMessage(place ? "اتمسح " + place.name + "." : "اتمسح المكان.");
+}
+
+function addBuilding(name) {
+  const trimmed = String(name || "").trim();
+  if (trimmed.length < 2) {
+    showMessage("اكتب اسم المبنى.", true);
+    return;
+  }
+  state.buildings.push({ id: uid("bld"), name: trimmed });
+  saveState();
+  showMessage("اتضاف " + trimmed + ".");
 }
 
 function removeBuilding(buildingId) {
   const building = findBuilding(buildingId);
-  if (!building) {
-    return;
-  }
-  state.offices = state.offices.filter((office) => office.buildingId !== buildingId);
+  state.places.forEach((place) => {
+    if (place.buildingId === buildingId) {
+      place.buildingId = null;
+    }
+  });
   state.buildings = state.buildings.filter((item) => item.id !== buildingId);
   saveState();
-  showMessage("اتمسح " + building.name + " ومكاتبه.");
+  showMessage(building ? "اتمسح " + building.name + "، والأماكن فضلت من غير مبنى." : "اتمسح المبنى.");
 }
 
-function removeOffice(officeId) {
-  state.offices = state.offices.filter((office) => office.id !== officeId);
-  saveState();
-}
-
-function addCleaner(name) {
-  const trimmed = String(name || "").trim();
-  if (trimmed.length < 2) {
-    showMessage("اكتب اسم صحيح.", true);
-    return null;
+function addCleaners(rawText) {
+  const names = splitNames(rawText);
+  if (!names.length) {
+    showMessage("اكتب اسم العامل الأول.", true);
+    return 0;
   }
-  const exists = state.cleaners.find((cleaner) => cleaner.name === trimmed);
-  if (exists) {
-    showMessage("الاسم ده موجود بالفعل.", true);
-    return exists;
-  }
-  const cleaner = { id: uid("cleaner"), name: trimmed };
-  state.cleaners.push(cleaner);
+  let added = 0;
+  names.forEach((name) => {
+    if (state.cleaners.some((cleaner) => cleaner.name === name)) {
+      return;
+    }
+    state.cleaners.push({ id: uid("cleaner"), name: name });
+    added += 1;
+  });
   saveState();
-  return cleaner;
+  if (!added) {
+    showMessage("الأسماء دي موجودة بالفعل.", true);
+    return 0;
+  }
+  showMessage("اتضاف " + added + (added === 1 ? " عامل." : " عمال."));
+  return added;
 }
 
 function removeCleaner(cleanerId) {
   state.cleaners = state.cleaners.filter((cleaner) => cleaner.id !== cleanerId);
-  state.offices.forEach((office) => {
-    if (office.cleanerId === cleanerId) {
-      office.cleanerId = null;
+  state.places.forEach((place) => {
+    if (place.cleanerId === cleanerId) {
+      place.cleanerId = null;
     }
   });
   saveState();
@@ -559,17 +679,36 @@ function removeChecklistItem(itemId) {
 
 function clearDemoData() {
   state.buildings = [];
-  state.offices = [];
+  state.places = [];
   state.cleaners = [];
   state.rounds = {};
   state.history = [];
   state.issues = [];
   state.settings.demo = false;
   saveState();
-  showMessage("اتمسحت البيانات التجريبية. ابدأ بإضافة المباني والعمال من الإعدادات.");
+  showMessage("اتمسحت البيانات التجريبية. ابدأ بإضافة الأماكن والعمال من الإعدادات.");
 }
 
-// ===== رسائل الشاشة =====
+// ===== تأكيد بديل لـ confirm (شغال جوه تطبيق الأندرويد) =====
+function askConfirm(text) {
+  return new Promise((resolve) => {
+    const backdrop = document.getElementById("confirmBackdrop");
+    document.getElementById("confirmText").textContent = text;
+    backdrop.hidden = false;
+    confirmResolver = resolve;
+  });
+}
+
+function resolveConfirm(answer) {
+  document.getElementById("confirmBackdrop").hidden = true;
+  const resolver = confirmResolver;
+  confirmResolver = null;
+  if (resolver) {
+    resolver(answer);
+  }
+}
+
+// ===== رسائل =====
 function showMessage(text, isError) {
   const box = document.getElementById("appMessage");
   if (!box) {
@@ -598,17 +737,24 @@ function renderGates() {
   const roleGate = document.getElementById("roleGate");
   const pinGate = document.getElementById("pinGate");
   const staffGate = document.getElementById("staffGate");
+  const placeGate = document.getElementById("placeGate");
   const appMain = document.getElementById("appMain");
 
-  const inApp =
-    (session.role === "manager" && session.authed) || (session.role === "staff" && !!session.cleanerId);
+  const managerIn = session.role === "manager" && session.authed;
+  const staffPicked = session.role === "staff" && !!session.cleanerId;
+  const inApp = managerIn || (staffPicked && session.placePicked);
+
   appMain.hidden = !inApp;
   roleGate.hidden = inApp || !!session.role;
   pinGate.hidden = inApp || session.role !== "manager";
-  staffGate.hidden = inApp || session.role !== "staff";
+  staffGate.hidden = inApp || session.role !== "staff" || !!session.cleanerId;
+  placeGate.hidden = inApp || !(staffPicked && !session.placePicked);
 
-  if (!inApp && session.role === "staff") {
+  if (!inApp && session.role === "staff" && !session.cleanerId) {
     renderStaffGate();
+  }
+  if (!inApp && staffPicked) {
+    renderPlaceGate();
   }
 
   document.querySelectorAll(".manager-only").forEach((node) => {
@@ -622,7 +768,7 @@ function renderStaffGate() {
   if (!state.cleaners.length) {
     const empty = document.createElement("p");
     empty.className = "hint-text";
-    empty.textContent = "مفيش عمال مسجلين. اكتب اسمك تحت وهيتضاف، والمدير يشوفه في الإعدادات.";
+    empty.textContent = "المدير لسه مضافش أسماء العمال. اطلب منه يضيفها من الإعدادات، وبعدها اسمك هيظهر هنا.";
     list.appendChild(empty);
     return;
   }
@@ -634,18 +780,57 @@ function renderStaffGate() {
     nameSpan.textContent = cleaner.name;
     const countSpan = document.createElement("span");
     countSpan.className = "staff-count";
-    const todayOffices = state.offices.filter(
-      (office) => office.cleanerId === cleaner.id && isScheduledOn(office, todayKey())
-    ).length;
-    countSpan.textContent = todayOffices + " مكتب النهارده";
+    const assigned = state.places.filter((place) => place.cleanerId === cleaner.id).length;
+    countSpan.textContent = assigned + " مكان";
     button.appendChild(nameSpan);
     button.appendChild(countSpan);
     button.addEventListener("click", () => {
-      session = { role: "staff", cleanerId: cleaner.id, authed: true };
+      session = { role: "staff", cleanerId: cleaner.id, authed: true, placePicked: false };
       saveSession();
       clearMessage();
       renderAll();
+    });
+    list.appendChild(button);
+  });
+}
+
+function renderPlaceGate() {
+  const list = document.getElementById("placeGateList");
+  const hint = document.getElementById("placeGateHint");
+  list.textContent = "";
+  const mine = state.places.filter((place) => place.cleanerId === session.cleanerId);
+  if (hint) {
+    hint.textContent = mine.length
+      ? "عندك " + mine.length + " مكان موزّع عليك. اختار مكان تبدأ فيه، أو روح لشغلي."
+      : "مفيش أماكن موزّعة عليك. اختار المكان اللي هتشتغل عليه من القائمة.";
+  }
+  if (!state.places.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint-text";
+    empty.textContent = "المدير لسه مضافش أماكن. اطلب منه يضيفها من الإعدادات.";
+    list.appendChild(empty);
+    return;
+  }
+  sortedPlaces().forEach((place) => {
+    const round = getRound(place.id, todayKey(), true);
+    const meta = STATUS_META[round.status] || STATUS_META.idle;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "staff-pick-button place-pick";
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = place.name;
+    const infoSpan = document.createElement("span");
+    infoSpan.className = "staff-count";
+    const assignedToMe = place.cleanerId === session.cleanerId;
+    infoSpan.textContent = meta.label + " · " + (assignedToMe ? "موزّع عليك" : cleanerNameOf(place.cleanerId));
+    button.appendChild(nameSpan);
+    button.appendChild(infoSpan);
+    button.addEventListener("click", () => {
+      session.placePicked = true;
+      saveSession();
+      renderAll();
       setTab("work");
+      openOfficeSheet(place.id);
     });
     list.appendChild(button);
   });
@@ -670,19 +855,16 @@ function renderHero() {
     userName.textContent = name ? "داخل كـ " + name : "";
     userRow.hidden = !name;
   }
-  const pending = state.offices.filter((office) => {
-    if (!isScheduledOn(office, todayKey())) {
+  const pending = state.places.filter((place) => {
+    if (!isScheduledOn(place, todayKey())) {
       return false;
     }
-    const status = officeStatusToday(office);
+    const status = placeStatusToday(place);
     return status === "dirty" || status === "cleaning";
   }).length;
   document.getElementById("heroPendingCount").textContent = String(pending);
   const subtitle = document.getElementById("heroSubtitle");
-  const buildingCount = state.buildings.length;
-  subtitle.textContent = buildingCount
-    ? state.offices.length + " مكتب في " + buildingCount + (buildingCount === 1 ? " مبنى" : " مبانٍ")
-    : "نضافة مكاتب الميناء";
+  subtitle.textContent = state.places.length ? state.places.length + " مكان في القائمة" : "نضافة مكاتب الميناء";
 }
 
 // ===== التابات =====
@@ -691,13 +873,7 @@ function setTab(tabName) {
   document.querySelectorAll("#mainTabs .tab").forEach((tab) => {
     tab.classList.toggle("active", tab.dataset.tab === tabName);
   });
-  const panels = {
-    board: "tabBoard",
-    work: "tabWork",
-    issues: "tabIssues",
-    report: "tabReport",
-    settings: "tabSettings",
-  };
+  const panels = { board: "tabBoard", work: "tabWork", issues: "tabIssues", report: "tabReport", settings: "tabSettings" };
   Object.keys(panels).forEach((key) => {
     const panel = document.getElementById(panels[key]);
     if (panel) {
@@ -709,11 +885,13 @@ function setTab(tabName) {
 
 // ===== اللوحة =====
 function statusCounts() {
-  const counts = { all: 0, idle: 0, dirty: 0, cleaning: 0, ready: 0, inspected: 0 };
-  state.offices.forEach((office) => {
-    const status = officeStatusToday(office);
+  const counts = { all: 0, idle: 0, dirty: 0, cleaning: 0, ready: 0, inspected: 0, unassigned: 0 };
+  state.places.forEach((place) => {
+    counts[placeStatusToday(place)] += 1;
     counts.all += 1;
-    counts[status] = (counts[status] || 0) + 1;
+    if (!place.cleanerId) {
+      counts.unassigned += 1;
+    }
   });
   return counts;
 }
@@ -728,6 +906,7 @@ function renderBoardFilters() {
     { key: "cleaning", label: "بيتنضف" },
     { key: "ready", label: "جاهز" },
     { key: "inspected", label: "اتفحص" },
+    { key: "unassigned", label: "مش موزّع" },
   ];
   options.forEach((option) => {
     const chip = document.createElement("button");
@@ -746,18 +925,18 @@ function renderBoardFilters() {
   });
 }
 
-function buildOfficeCard(office) {
-  const round = getRound(office.id, todayKey(), true);
+function buildPlaceCard(place) {
+  const round = getRound(place.id, todayKey(), true);
   const status = round.status;
   const meta = STATUS_META[status] || STATUS_META.idle;
   const card = document.createElement("button");
   card.type = "button";
   card.className = "unit-card " + meta.cls;
-  card.dataset.officeId = office.id;
+  card.dataset.officeId = place.id;
 
   const name = document.createElement("span");
   name.className = "unit-number";
-  name.textContent = office.name;
+  name.textContent = place.name;
   card.appendChild(name);
 
   const statusLine = document.createElement("span");
@@ -767,7 +946,7 @@ function buildOfficeCard(office) {
 
   const staffLine = document.createElement("span");
   staffLine.className = "unit-staff";
-  staffLine.textContent = office.cleanerId ? cleanerNameOf(office.cleanerId) : "مش موزّع";
+  staffLine.textContent = place.cleanerId ? cleanerNameOf(place.cleanerId) : "مش موزّع";
   card.appendChild(staffLine);
 
   if (status === "cleaning" || status === "ready" || status === "inspected") {
@@ -775,13 +954,12 @@ function buildOfficeCard(office) {
     const bar = document.createElement("span");
     bar.className = "unit-progress";
     const fill = document.createElement("span");
-    const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
-    fill.style.width = pct + "%";
+    fill.style.width = (progress.total ? Math.round((progress.done / progress.total) * 100) : 0) + "%";
     bar.appendChild(fill);
     card.appendChild(bar);
   }
 
-  card.addEventListener("click", () => openOfficeSheet(office.id));
+  card.addEventListener("click", () => openOfficeSheet(place.id));
   return card;
 }
 
@@ -792,65 +970,51 @@ function renderBoard() {
   content.textContent = "";
 
   const counts = statusCounts();
-  const scheduled = state.offices.filter((office) => isScheduledOn(office, todayKey())).length;
+  const scheduled = state.places.filter((place) => isScheduledOn(place, todayKey())).length;
   summary.textContent =
-    "النهارده في الجدول " + scheduled + " مكتب · فاضل " + (counts.dirty + counts.cleaning) + " · جاهز " + counts.ready + " · اتفحص " + counts.inspected;
+    "النهارده " + scheduled + " في الجدول · فاضل " + (counts.dirty + counts.cleaning) +
+    " · جاهز " + counts.ready + " · اتفحص " + counts.inspected + " · مش موزّع " + counts.unassigned;
 
-  if (!state.offices.length) {
+  if (!state.places.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "مفيش مكاتب لسه. افتح الإعدادات وضيف المباني والمكاتب.";
+    empty.textContent = "مفيش أماكن لسه. افتح الإعدادات وضيف الأماكن بأسمائها.";
     content.appendChild(empty);
     return;
   }
 
-  const offices = state.offices
-    .filter((office) => {
-      if (boardFilter === "all") {
-        return true;
-      }
-      return officeStatusToday(office) === boardFilter;
-    })
-    .slice()
-    .sort((a, b) => {
-      const buildingA = buildingNameOf(a);
-      const buildingB = buildingNameOf(b);
-      if (buildingA !== buildingB) {
-        return buildingA.localeCompare(buildingB, "ar");
-      }
-      if (a.floor !== b.floor) {
-        return a.floor - b.floor;
-      }
-      return a.name.localeCompare(b.name, "ar", { numeric: true });
-    });
+  const places = sortedPlaces().filter((place) => {
+    if (boardFilter === "all") {
+      return true;
+    }
+    if (boardFilter === "unassigned") {
+      return !place.cleanerId;
+    }
+    return placeStatusToday(place) === boardFilter;
+  });
 
-  if (!offices.length) {
+  if (!places.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "مفيش مكاتب بالحالة دي النهارده.";
+    empty.textContent = "مفيش أماكن بالحالة دي النهارده.";
     content.appendChild(empty);
     return;
   }
 
   const showBuilding = state.buildings.length > 1;
-  const floorsTotal = new Set(state.offices.map((office) => office.floor)).size;
-  const showFloor = floorsTotal > 1;
-
   let currentGroup = "";
   let grid = null;
-  offices.forEach((office) => {
-    const buildingName = buildingNameOf(office);
-    const groupKey = showBuilding ? buildingName + "|" + office.floor : "floor-" + office.floor;
+  places.forEach((place) => {
+    const buildingName = buildingNameOf(place);
+    const groupKey = showBuilding ? buildingName || "__none__" : "all";
     if (groupKey !== currentGroup) {
       currentGroup = groupKey;
       const block = document.createElement("div");
       block.className = "floor-block";
-      if (showBuilding || showFloor) {
+      if (showBuilding) {
         const title = document.createElement("p");
         title.className = "floor-title";
-        title.textContent = showBuilding
-          ? buildingName + " · الدور " + office.floor
-          : "الدور " + office.floor;
+        title.textContent = buildingName || "من غير مبنى";
         block.appendChild(title);
       }
       grid = document.createElement("div");
@@ -858,7 +1022,7 @@ function renderBoard() {
       block.appendChild(grid);
       content.appendChild(block);
     }
-    grid.appendChild(buildOfficeCard(office));
+    grid.appendChild(buildPlaceCard(place));
   });
 }
 
@@ -868,29 +1032,26 @@ function renderWork() {
   const content = document.getElementById("workContent");
   content.textContent = "";
   const dateKey = todayKey();
-  const mine = state.offices.filter((office) => {
-    if (!isScheduledOn(office, dateKey)) {
+  const mine = sortedPlaces().filter((place) => {
+    if (!isScheduledOn(place, dateKey)) {
       return false;
     }
     if (session.role === "manager") {
       return true;
     }
-    return office.cleanerId === session.cleanerId || !office.cleanerId;
+    return place.cleanerId === session.cleanerId || !place.cleanerId;
   });
 
-  const doneCount = mine.filter((office) => {
-    const status = officeStatusToday(office);
+  const doneCount = mine.filter((place) => {
+    const status = placeStatusToday(place);
     return status === "ready" || status === "inspected";
   }).length;
 
   header.textContent = "";
   const line1 = document.createElement("div");
-  line1.textContent =
-    (session.role === "manager" ? "شغل النهارده" : "شغلك النهارده") +
-    " · " + formatDateShort(dateKey);
+  line1.textContent = (session.role === "manager" ? "شغل النهارده" : "شغلك النهارده") + " · " + formatDateShort(dateKey);
   const line2 = document.createElement("div");
-  line2.innerHTML =
-    "خلصت <strong>" + doneCount + "</strong> من <strong>" + mine.length + "</strong> مكتب";
+  line2.innerHTML = "خلصت <strong>" + doneCount + "</strong> من <strong>" + mine.length + "</strong> مكان";
   header.appendChild(line1);
   header.appendChild(line2);
 
@@ -899,8 +1060,8 @@ function renderWork() {
     empty.className = "empty-state";
     empty.textContent =
       session.role === "manager"
-        ? "مفيش مكاتب مجدولة النهارده. عدّل الجدول من شيت المكتب."
-        : "مفيش مكاتب موزّعة عليك النهارده. لو في مكتب محتاج نضافة ومش موزّع هيظهر هنا.";
+        ? "مفيش أماكن مجدولة النهارده. عدّل الجدول من شيت المكان."
+        : "مفيش أماكن موزّعة عليك النهارده. لو في مكان محتاج نضافة ومش موزّع هيظهر هنا.";
     content.appendChild(empty);
     return;
   }
@@ -911,21 +1072,14 @@ function renderWork() {
     .slice()
     .sort((a, b) => {
       const order = { dirty: 0, cleaning: 1, ready: 2, inspected: 3, idle: 4 };
-      const diff = (order[officeStatusToday(a)] || 0) - (order[officeStatusToday(b)] || 0);
-      if (diff !== 0) {
-        return diff;
-      }
-      return a.name.localeCompare(b.name, "ar", { numeric: true });
+      const diff = (order[placeStatusToday(a)] || 0) - (order[placeStatusToday(b)] || 0);
+      return diff !== 0 ? diff : a.name.localeCompare(b.name, "ar", { numeric: true });
     })
-    .forEach((office) => grid.appendChild(buildOfficeCard(office)));
+    .forEach((place) => grid.appendChild(buildPlaceCard(place)));
   content.appendChild(grid);
 }
 
 // ===== البلاغات =====
-function issueKindLabel(kind) {
-  return kind || "بلاغ";
-}
-
 function buildIssueRow(issue, options) {
   const row = document.createElement("div");
   row.className = "report-row";
@@ -933,7 +1087,7 @@ function buildIssueRow(issue, options) {
   const top = document.createElement("div");
   top.className = "report-row-top";
   const title = document.createElement("span");
-  title.textContent = issue.officeName + " · " + issueKindLabel(issue.kind);
+  title.textContent = issue.officeName + " · " + (issue.kind || "بلاغ");
   const badge = document.createElement("span");
   badge.className = "report-badge " + (issue.status === "open" ? "warn" : "ok");
   badge.textContent = issue.status === "open" ? "مفتوح" : "اتقفل";
@@ -951,11 +1105,8 @@ function buildIssueRow(issue, options) {
   const meta = document.createElement("div");
   meta.className = "issue-meta";
   meta.textContent =
-    issue.buildingName +
-    " · " +
-    formatDateShort(todayKeyFromIso(issue.createdAt)) +
-    " " +
-    formatTime(issue.createdAt) +
+    (issue.buildingName ? issue.buildingName + " · " : "") +
+    formatDateShort(todayKeyFromIso(issue.createdAt)) + " " + formatTime(issue.createdAt) +
     (issue.byName ? " · " + issue.byName : "");
   row.appendChild(meta);
 
@@ -981,13 +1132,6 @@ function buildIssueRow(issue, options) {
   return row;
 }
 
-function todayKeyFromIso(iso) {
-  if (!iso) {
-    return todayKey();
-  }
-  return todayKey(new Date(iso));
-}
-
 function renderIssues() {
   const list = document.getElementById("issueList");
   list.textContent = "";
@@ -998,17 +1142,15 @@ function renderIssues() {
     list.appendChild(empty);
     return;
   }
-  const sorted = state.issues
+  state.issues
     .slice()
     .sort((a, b) => {
       if (a.status !== b.status) {
         return a.status === "open" ? -1 : 1;
       }
       return new Date(b.createdAt) - new Date(a.createdAt);
-    });
-  sorted.forEach((issue) => {
-    list.appendChild(buildIssueRow(issue, { canClose: session.role === "manager" || true }));
-  });
+    })
+    .forEach((issue) => list.appendChild(buildIssueRow(issue, { canClose: true })));
 }
 
 // ===== التقرير =====
@@ -1049,21 +1191,21 @@ function renderReport() {
   stats.textContent = "";
 
   const dateKey = todayKey();
-  const scheduledToday = state.offices.filter((office) => isScheduledOn(office, dateKey));
+  const scheduledToday = state.places.filter((place) => isScheduledOn(place, dateKey));
   const cleanedToday = state.history.filter((entry) => entry.date === dateKey);
   const inspectedToday = cleanedToday.filter((entry) => entry.inspectedAt);
-  const remaining = scheduledToday.filter((office) => {
-    const status = officeStatusToday(office);
+  const remaining = scheduledToday.filter((place) => {
+    const status = placeStatusToday(place);
     return status === "dirty" || status === "cleaning";
   }).length;
 
-  const cards = [
-    { value: scheduledToday.length, label: "مكاتب في جدول النهارده" },
+  [
+    { value: scheduledToday.length, label: "في جدول النهارده" },
     { value: cleanedToday.length, label: "خلصت النهارده" },
     { value: inspectedToday.length, label: "اتفحصت النهارده" },
     { value: remaining, label: "لسه محتاجة نضافة" },
-  ];
-  cards.forEach((card) => {
+    { value: statusCounts().unassigned, label: "أماكن مش موزّعة" },
+  ].forEach((card) => {
     const box = document.createElement("div");
     box.className = "stat-card";
     const value = document.createElement("div");
@@ -1090,7 +1232,7 @@ function renderReport() {
     value.textContent = String(perCleaner[name]);
     const label = document.createElement("div");
     label.className = "stat-label";
-    label.textContent = name === "غير موزّع" ? "مكتب من غير توزيع" : name + " النهارده";
+    label.textContent = name === "غير موزّع" ? "مكان من غير توزيع" : name + " النهارده";
     box.appendChild(value);
     box.appendChild(label);
     stats.appendChild(box);
@@ -1109,7 +1251,6 @@ function renderReport() {
     entries.slice(0, 80).forEach((entry) => {
       const row = document.createElement("div");
       row.className = "report-row";
-
       const top = document.createElement("div");
       top.className = "report-row-top";
       const title = document.createElement("span");
@@ -1124,20 +1265,9 @@ function renderReport() {
       const sub = document.createElement("div");
       sub.className = "report-row-sub";
       sub.textContent =
-        entry.cleanerName +
-        " · " +
-        formatDateShort(entry.date) +
-        " · من " +
-        formatTime(entry.startedAt) +
-        " لـ " +
-        formatTime(entry.finishedAt) +
-        " (" +
-        entry.minutes +
-        " دقيقة)" +
-        " · التشيك ليست " +
-        entry.done +
-        "/" +
-        entry.total;
+        entry.cleanerName + " · " + formatDateShort(entry.date) + " · من " + formatTime(entry.startedAt) +
+        " لـ " + formatTime(entry.finishedAt) + " (" + entry.minutes + " دقيقة) · التشيك ليست " +
+        entry.done + "/" + entry.total;
       row.appendChild(sub);
       list.appendChild(row);
     });
@@ -1158,85 +1288,196 @@ function renderReport() {
 
 // ===== الإعدادات =====
 function renderSettings() {
+  const placesCount = document.getElementById("placesCount");
+  const unassignedCount = document.getElementById("unassignedCount");
+  const staffCount = document.getElementById("staffCount");
+  if (placesCount) {
+    placesCount.textContent = state.places.length + " مكان";
+  }
+  if (unassignedCount) {
+    const unassigned = state.places.filter((place) => !place.cleanerId).length;
+    unassignedCount.textContent = "مش موزّع: " + unassigned;
+  }
+  if (staffCount) {
+    staffCount.textContent = state.cleaners.length + " عامل";
+  }
+
+  // قائمة الأماكن
+  const placeList = document.getElementById("placeManageList");
+  placeList.textContent = "";
+  if (!state.places.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint-text";
+    empty.textContent = "مفيش أماكن. اكتب اسم المكان فوق وضيفه.";
+    placeList.appendChild(empty);
+  }
+  sortedPlaces().forEach((place, index, list) => {
+    const row = document.createElement("div");
+    row.className = "place-row";
+
+    const main = document.createElement("div");
+    main.className = "place-row-main";
+    const name = document.createElement("span");
+    name.className = "place-name";
+    name.textContent = place.name;
+    const typeChip = document.createElement("span");
+    typeChip.className = "type-chip";
+    typeChip.textContent = place.type || "أخرى";
+    main.appendChild(name);
+    main.appendChild(typeChip);
+    row.appendChild(main);
+
+    const sub = document.createElement("div");
+    sub.className = "place-row-sub";
+    const bits = [];
+    if (place.note) {
+      bits.push(place.note);
+    }
+    bits.push(place.cleanerId ? cleanerNameOf(place.cleanerId) : "مش موزّع");
+    bits.push(scheduleLabel(place.schedule));
+    sub.textContent = bits.join(" · ");
+    row.appendChild(sub);
+
+    const actions = document.createElement("div");
+    actions.className = "place-row-actions";
+
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "mini-button";
+    up.textContent = "فوق";
+    up.disabled = index === 0;
+    up.addEventListener("click", () => {
+      movePlace(place.id, -1);
+      renderAll();
+    });
+
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "mini-button";
+    down.textContent = "تحت";
+    down.disabled = index === list.length - 1;
+    down.addEventListener("click", () => {
+      movePlace(place.id, 1);
+      renderAll();
+    });
+
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "mini-button";
+    edit.textContent = "تعديل";
+    edit.addEventListener("click", () => {
+      startRename(row, place);
+    });
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "mini-button danger";
+    remove.textContent = "مسح";
+    remove.addEventListener("click", () => {
+      askConfirm("تمسح «" + place.name + "»؟ السجل القديم مش هيتأثر.").then((yes) => {
+        if (yes) {
+          removePlace(place.id);
+          renderAll();
+        }
+      });
+    });
+
+    actions.appendChild(up);
+    actions.appendChild(down);
+    actions.appendChild(edit);
+    actions.appendChild(remove);
+    row.appendChild(actions);
+    placeList.appendChild(row);
+  });
+
+  // المباني
   const buildingList = document.getElementById("buildingList");
   buildingList.textContent = "";
   if (!state.buildings.length) {
     const empty = document.createElement("p");
     empty.className = "hint-text";
-    empty.textContent = "مفيش مباني. ضيف مبنى تحت الأول.";
+    empty.textContent = "مفيش مباني. لو حابب تجمّع الأماكن تحت مبنى، ضيف اسمه.";
     buildingList.appendChild(empty);
   }
   state.buildings.forEach((building) => {
-    const offices = state.offices.filter((office) => office.buildingId === building.id);
-    const floors = new Set(offices.map((office) => office.floor)).size;
+    const count = state.places.filter((place) => place.buildingId === building.id).length;
     const row = document.createElement("div");
-    row.className = "building-row";
-    const top = document.createElement("div");
-    top.className = "building-row-top";
-    const name = document.createElement("span");
-    name.textContent = building.name;
+    row.className = "manage-row";
+    const label = document.createElement("span");
+    label.textContent = building.name + " · " + count + " مكان";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "remove-button";
     remove.textContent = "×";
     remove.setAttribute("aria-label", "مسح المبنى");
     remove.addEventListener("click", () => {
-      if (window.confirm("مسح " + building.name + " وكل مكاتبه؟")) {
-        removeBuilding(building.id);
-        renderAll();
-      }
+      askConfirm("تمسح " + building.name + "؟ الأماكن هتفضل موجودة من غير مبنى.").then((yes) => {
+        if (yes) {
+          removeBuilding(building.id);
+          renderAll();
+        }
+      });
     });
-    top.appendChild(name);
-    top.appendChild(remove);
-    const sub = document.createElement("div");
-    sub.className = "building-row-sub";
-    sub.textContent = offices.length + " مكتب · " + floors + " دور";
-    row.appendChild(top);
-    row.appendChild(sub);
+    row.appendChild(label);
+    row.appendChild(remove);
     buildingList.appendChild(row);
   });
 
-  const select = document.getElementById("officeBuildingSelect");
-  const previous = select.value;
-  select.textContent = "";
+  // اختيار المبنى في نموذج إضافة مكان
+  const buildingSelect = document.getElementById("placeBuildingInput");
+  const previous = buildingSelect.value;
+  buildingSelect.textContent = "";
+  const noneOption = document.createElement("option");
+  noneOption.value = "";
+  noneOption.textContent = "من غير مبنى";
+  buildingSelect.appendChild(noneOption);
   state.buildings.forEach((building) => {
     const option = document.createElement("option");
     option.value = building.id;
     option.textContent = building.name;
-    select.appendChild(option);
+    buildingSelect.appendChild(option);
   });
   if (previous) {
-    select.value = previous;
+    buildingSelect.value = previous;
   }
 
+  // العمال
   const staffList = document.getElementById("staffManageList");
   staffList.textContent = "";
   if (!state.cleaners.length) {
     const empty = document.createElement("p");
     empty.className = "hint-text";
-    empty.textContent = "مفيش عمال. ضيف أسماء عمال النضافة تحت.";
+    empty.textContent = "مفيش عمال. ضيف أسماءهم فوق، وهما اللي هيظهروا في شاشة الدخول.";
     staffList.appendChild(empty);
   }
   state.cleaners.forEach((cleaner) => {
+    const assigned = state.places.filter((place) => place.cleanerId === cleaner.id).length;
     const row = document.createElement("div");
     row.className = "manage-row";
-    const name = document.createElement("span");
-    const assigned = state.offices.filter((office) => office.cleanerId === cleaner.id).length;
-    name.textContent = cleaner.name + " · " + assigned + " مكتب";
+    const label = document.createElement("span");
+    label.textContent = cleaner.name + " · " + assigned + " مكان";
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "remove-button";
     remove.textContent = "×";
     remove.setAttribute("aria-label", "مسح العامل");
     remove.addEventListener("click", () => {
-      removeCleaner(cleaner.id);
-      renderAll();
+      askConfirm("تشيل " + cleaner.name + " من القائمة؟").then((yes) => {
+        if (yes) {
+          removeCleaner(cleaner.id);
+          renderAll();
+        }
+      });
     });
-    row.appendChild(name);
+    row.appendChild(label);
     row.appendChild(remove);
     staffList.appendChild(row);
   });
 
+  // التوزيع
+  renderAssignSection();
+
+  // التشيك ليست
   const checklistList = document.getElementById("checklistManageList");
   checklistList.textContent = "";
   state.checklist.forEach((item) => {
@@ -1264,7 +1505,106 @@ function renderSettings() {
     "هاوس كيبنك · نسخة " + APP_VERSION + (isAndroidApp() ? " · أندرويد " + ANDROID_BUILD_NUMBER : "");
 }
 
-// ===== شيت المكتب =====
+function startRename(row, place) {
+  row.textContent = "";
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "text-input";
+  input.value = place.name;
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "primary-button";
+  save.textContent = "حفظ";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "secondary-button";
+  cancel.textContent = "إلغاء";
+  const wrap = document.createElement("div");
+  wrap.className = "rename-row";
+  wrap.appendChild(input);
+  wrap.appendChild(save);
+  wrap.appendChild(cancel);
+  row.appendChild(wrap);
+  input.focus();
+  input.select();
+  save.addEventListener("click", () => {
+    if (renamePlace(place.id, input.value)) {
+      renderAll();
+    }
+  });
+  cancel.addEventListener("click", () => renderAll());
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (renamePlace(place.id, input.value)) {
+        renderAll();
+      }
+    }
+  });
+}
+
+// توزيع: اختار العامل وعلّم الأماكن بتاعته (كذا مكان مرة واحدة)
+function renderAssignSection() {
+  const select = document.getElementById("assignWorkerSelect");
+  const list = document.getElementById("assignPlaceList");
+  const previous = select.value;
+  select.textContent = "";
+  if (!state.cleaners.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "ضيف عمال الأول";
+    select.appendChild(option);
+    list.textContent = "";
+    const empty = document.createElement("p");
+    empty.className = "hint-text";
+    empty.textContent = "لازم تضيف أسماء العمال فوق عشان توزّع الأماكن.";
+    list.appendChild(empty);
+    return;
+  }
+  state.cleaners.forEach((cleaner) => {
+    const option = document.createElement("option");
+    option.value = cleaner.id;
+    option.textContent = cleaner.name;
+    select.appendChild(option);
+  });
+  if (previous && findCleaner(previous)) {
+    select.value = previous;
+  }
+  const workerId = select.value || state.cleaners[0].id;
+  assignSelection = {};
+  state.places.forEach((place) => {
+    assignSelection[place.id] = place.cleanerId === workerId;
+  });
+
+  list.textContent = "";
+  if (!state.places.length) {
+    const empty = document.createElement("p");
+    empty.className = "hint-text";
+    empty.textContent = "مفيش أماكن لسه.";
+    list.appendChild(empty);
+    return;
+  }
+  sortedPlaces().forEach((place) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "check-item" + (assignSelection[place.id] ? " done" : "");
+    const box = document.createElement("span");
+    box.className = "check-box";
+    box.textContent = assignSelection[place.id] ? "✓" : "";
+    const label = document.createElement("span");
+    label.textContent = place.name + (place.cleanerId && place.cleanerId !== workerId ? " · " + cleanerNameOf(place.cleanerId) : "");
+    row.appendChild(box);
+    row.appendChild(label);
+    row.addEventListener("click", () => {
+      assignSelection[place.id] = !assignSelection[place.id];
+      row.classList.toggle("done", assignSelection[place.id]);
+      box.textContent = assignSelection[place.id] ? "✓" : "";
+    });
+    list.appendChild(row);
+  });
+}
+
+// ===== شيت المكان =====
 function statusPill(status) {
   const meta = STATUS_META[status] || STATUS_META.idle;
   const pill = document.createElement("span");
@@ -1278,61 +1618,64 @@ function closeOfficeSheet() {
   activeOfficeId = null;
 }
 
-function openOfficeSheet(officeId) {
-  const office = findOffice(officeId);
-  if (!office) {
-    return;
-  }
-  activeOfficeId = officeId;
-  const round = getRound(officeId, todayKey(), true);
-  const body = document.getElementById("officeSheetBody");
-  document.getElementById("officeSheetTitle").textContent = office.name;
-  body.textContent = "";
-
-  const headRow = document.createElement("div");
-  headRow.className = "office-head-row";
-  headRow.appendChild(statusPill(round.status));
-  const path = document.createElement("span");
-  path.className = "office-path";
-  path.textContent = buildingNameOf(office) + " · الدور " + office.floor;
-  headRow.appendChild(path);
-  body.appendChild(headRow);
-
-  const meta = document.createElement("div");
-  meta.className = "sheet-meta";
-  meta.appendChild(textLine("العامل: " + (office.cleanerId ? cleanerNameOf(office.cleanerId) : "مش موزّع")));
-  meta.appendChild(textLine("الجدول: " + scheduleLabel(office.schedule)));
-  if (round.startedAt) {
-    meta.appendChild(textLine("بدأ: " + formatTime(round.startedAt) + (round.finishedAt ? " · خلص: " + formatTime(round.finishedAt) : "")));
-  }
-  const lastLog = state.history.find((entry) => entry.officeId === office.id);
-  if (lastLog) {
-    meta.appendChild(
-      textLine("آخر نضافة: " + lastLog.cleanerName + " · " + formatDateShort(lastLog.date) + " " + formatTime(lastLog.finishedAt))
-    );
-  }
-  body.appendChild(meta);
-
-  if (session.role === "manager") {
-    body.appendChild(buildAssignSection(office));
-    body.appendChild(buildScheduleSection(office));
-  }
-
-  body.appendChild(buildChecklistSection(office, round));
-  body.appendChild(buildOfficeActions(office, round));
-
-  document.getElementById("officeSheetBackdrop").hidden = false;
-  const sheetBody = document.getElementById("officeSheetBody");
-  sheetBody.scrollTop = 0;
-}
-
 function textLine(text) {
   const line = document.createElement("div");
   line.textContent = text;
   return line;
 }
 
-function buildAssignSection(office) {
+function openOfficeSheet(placeId) {
+  const place = findOffice(placeId);
+  if (!place) {
+    return;
+  }
+  activeOfficeId = placeId;
+  const round = getRound(placeId, todayKey(), true);
+  const body = document.getElementById("officeSheetBody");
+  document.getElementById("officeSheetTitle").textContent = place.name;
+  body.textContent = "";
+
+  const headRow = document.createElement("div");
+  headRow.className = "office-head-row";
+  headRow.appendChild(statusPill(round.status));
+  const typeChip = document.createElement("span");
+  typeChip.className = "type-chip";
+  typeChip.textContent = place.type || "أخرى";
+  headRow.appendChild(typeChip);
+  body.appendChild(headRow);
+
+  const meta = document.createElement("div");
+  meta.className = "sheet-meta";
+  if (place.note) {
+    meta.appendChild(textLine(place.note));
+  }
+  if (buildingNameOf(place)) {
+    meta.appendChild(textLine(buildingNameOf(place)));
+  }
+  meta.appendChild(textLine("العامل: " + (place.cleanerId ? cleanerNameOf(place.cleanerId) : "مش موزّع")));
+  meta.appendChild(textLine("الجدول: " + scheduleLabel(place.schedule)));
+  if (round.startedAt) {
+    meta.appendChild(textLine("بدأ: " + formatTime(round.startedAt) + (round.finishedAt ? " · خلص: " + formatTime(round.finishedAt) : "")));
+  }
+  const lastLog = state.history.find((entry) => entry.officeId === place.id);
+  if (lastLog) {
+    meta.appendChild(textLine("آخر نضافة: " + lastLog.cleanerName + " · " + formatDateShort(lastLog.date) + " " + formatTime(lastLog.finishedAt)));
+  }
+  body.appendChild(meta);
+
+  if (session.role === "manager") {
+    body.appendChild(buildAssignSection(place));
+    body.appendChild(buildScheduleSection(place));
+  }
+
+  body.appendChild(buildChecklistSection(place, round));
+  body.appendChild(buildOfficeActions(place, round));
+
+  document.getElementById("officeSheetBackdrop").hidden = false;
+  document.getElementById("officeSheetBody").scrollTop = 0;
+}
+
+function buildAssignSection(place) {
   const wrap = document.createElement("div");
   const title = document.createElement("h3");
   title.className = "section-title";
@@ -1353,15 +1696,15 @@ function buildAssignSection(office) {
     option.textContent = cleaner.name;
     select.appendChild(option);
   });
-  select.value = office.cleanerId || "";
+  select.value = place.cleanerId || "";
   const save = document.createElement("button");
   save.type = "button";
   save.className = "primary-button";
   save.textContent = "توزيع";
   save.addEventListener("click", () => {
-    assignOffice(office.id, select.value);
+    assignPlace(place.id, select.value);
     renderAll();
-    openOfficeSheet(office.id);
+    openOfficeSheet(place.id);
   });
   row.appendChild(select);
   row.appendChild(save);
@@ -1370,37 +1713,41 @@ function buildAssignSection(office) {
   if (!state.cleaners.length) {
     const hint = document.createElement("p");
     hint.className = "hint-text";
-    hint.textContent = "مفيش عمال مسجلين. ضيفهم من الإعدادات عشان توزّع المكاتب.";
+    hint.textContent = "مفيش عمال مسجلين. ضيفهم من الإعدادات عشان توزّع الأماكن.";
     wrap.appendChild(hint);
   }
   return wrap;
 }
 
-function buildScheduleSection(office) {
+function buildScheduleSection(place) {
   const wrap = document.createElement("div");
   const title = document.createElement("h3");
   title.className = "section-title";
   title.textContent = "جدول النضافة";
   wrap.appendChild(title);
 
-  const schedule = office.schedule || { type: "daily", days: [] };
+  const schedule = place.schedule || { type: "daily", days: [] };
   const chipsRow = document.createElement("div");
   chipsRow.className = "chips";
-  const options = [
+  [
     { key: "daily", label: "كل يوم" },
     { key: "days", label: "أيام محددة" },
     { key: "off", label: "مش مجدول" },
-  ];
-  options.forEach((option) => {
+  ].forEach((option) => {
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "chip" + (schedule.type === option.key ? " active" : "");
     chip.textContent = option.label;
     chip.addEventListener("click", () => {
-      const days = option.key === "days" ? (schedule.days && schedule.days.length ? schedule.days : [0, 1, 2, 3, 4]) : [0, 1, 2, 3, 4, 5, 6];
-      setSchedule(office.id, { type: option.key, days: days });
+      const days =
+        option.key === "days"
+          ? schedule.days && schedule.days.length
+            ? schedule.days
+            : [0, 1, 2, 3, 4]
+          : [0, 1, 2, 3, 4, 5, 6];
+      setSchedule(place.id, { type: option.key, days: days });
       renderAll();
-      openOfficeSheet(office.id);
+      openOfficeSheet(place.id);
     });
     chipsRow.appendChild(chip);
   });
@@ -1423,9 +1770,9 @@ function buildScheduleSection(office) {
         } else {
           days.splice(at, 1);
         }
-        setSchedule(office.id, { type: "days", days: days });
+        setSchedule(place.id, { type: "days", days: days });
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       });
       daysRow.appendChild(toggle);
     });
@@ -1434,7 +1781,7 @@ function buildScheduleSection(office) {
   return wrap;
 }
 
-function buildChecklistSection(office, round) {
+function buildChecklistSection(place, round) {
   const wrap = document.createElement("div");
   const head = document.createElement("div");
   head.className = "checklist-head";
@@ -1449,7 +1796,7 @@ function buildChecklistSection(office, round) {
   head.appendChild(count);
   wrap.appendChild(head);
 
-  const editable = canWork(office) && round.status !== "inspected";
+  const editable = canWork(place) && round.status !== "inspected";
   const list = document.createElement("div");
   list.className = "checklist";
   state.checklist.forEach((item) => {
@@ -1466,9 +1813,9 @@ function buildChecklistSection(office, round) {
     button.appendChild(label);
     if (editable) {
       button.addEventListener("click", () => {
-        toggleChecklistItem(office.id, item.id);
+        toggleChecklistItem(place.id, item.id);
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       });
     } else {
       button.disabled = true;
@@ -1482,61 +1829,62 @@ function buildChecklistSection(office, round) {
     hint.className = "hint-text";
     hint.textContent =
       round.status === "inspected"
-        ? "المكتب اتفحص واعتمد. لو محتاج نضافة تانية اضغط «رجّعه محتاج نضافة»."
-        : "المكتب ده موزّع على عامل تاني، فمش هتقدر تعدّل التشيك ليست.";
+        ? "المكان اتفحص واعتمد. لو محتاج نضافة تانية اضغط «رجّعه محتاج نضافة»."
+        : "المكان ده موزّع على عامل تاني، فمش هتقدر تعدّل التشيك ليست.";
     wrap.appendChild(hint);
   }
   return wrap;
 }
 
-function buildOfficeActions(office, round) {
+function buildOfficeActions(place, round) {
   const wrap = document.createElement("div");
   wrap.className = "sheet-actions";
 
-  const allowed = canWork(office);
-  if (allowed) {
+  if (canWork(place)) {
     if (round.status === "dirty" || round.status === "idle") {
       wrap.appendChild(actionButton("ابدأ النضافة", "primary-button", () => {
-        startCleaning(office.id);
+        startCleaning(place.id);
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       }));
     }
     if (round.status === "cleaning") {
       wrap.appendChild(actionButton("خلصت النضافة", "primary-button", () => {
-        finishCleaning(office.id);
+        finishCleaning(place.id);
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       }));
     }
     if (session.role === "manager" && round.status === "ready") {
       wrap.appendChild(actionButton("اتفحص واعتمد", "primary-button", () => {
-        inspectOffice(office.id);
+        inspectOffice(place.id);
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       }));
     }
     if (round.status === "ready" || round.status === "inspected" || round.status === "cleaning") {
       wrap.appendChild(actionButton("رجّعه محتاج نضافة", "ghost-button", () => {
-        reopenOffice(office.id);
+        reopenOffice(place.id);
         renderAll();
-        openOfficeSheet(office.id);
+        openOfficeSheet(place.id);
       }));
     }
   }
 
-  wrap.appendChild(actionButton("بلاغ على المكتب", "secondary-button", () => {
+  wrap.appendChild(actionButton("بلاغ على المكان", "secondary-button", () => {
     closeOfficeSheet();
-    openIssueSheet(office.id);
+    openIssueSheet(place.id);
   }));
 
   if (session.role === "manager") {
-    wrap.appendChild(actionButton("مسح المكتب", "ghost-button danger", () => {
-      if (window.confirm("مسح " + office.name + " نهائي؟")) {
-        removeOffice(office.id);
-        closeOfficeSheet();
-        renderAll();
-      }
+    wrap.appendChild(actionButton("مسح المكان", "ghost-button danger", () => {
+      closeOfficeSheet();
+      askConfirm("تمسح «" + place.name + "»؟").then((yes) => {
+        if (yes) {
+          removePlace(place.id);
+          renderAll();
+        }
+      });
     }));
   }
   return wrap;
@@ -1557,10 +1905,19 @@ function closeIssueSheet() {
   pendingPhoto = "";
 }
 
-function openIssueSheet(officeId) {
+function openIssueSheet(placeId) {
   const body = document.getElementById("issueSheetBody");
   body.textContent = "";
   pendingPhoto = "";
+
+  if (!state.places.length) {
+    const hint = document.createElement("p");
+    hint.className = "hint-text";
+    hint.textContent = "لازم تضيف أماكن الأول من الإعدادات.";
+    body.appendChild(hint);
+    document.getElementById("issueSheetBackdrop").hidden = false;
+    return;
+  }
 
   const form = document.createElement("form");
   form.className = "form";
@@ -1568,20 +1925,17 @@ function openIssueSheet(officeId) {
   const officeLabel = document.createElement("label");
   officeLabel.className = "field";
   const officeSpan = document.createElement("span");
-  officeSpan.textContent = "المكتب";
+  officeSpan.textContent = "المكان";
   const officeSelect = document.createElement("select");
   officeSelect.className = "text-input";
-  state.offices
-    .slice()
-    .sort((a, b) => a.name.localeCompare(b.name, "ar", { numeric: true }))
-    .forEach((office) => {
-      const option = document.createElement("option");
-      option.value = office.id;
-      option.textContent = office.name + " · " + buildingNameOf(office);
-      officeSelect.appendChild(option);
-    });
-  if (officeId) {
-    officeSelect.value = officeId;
+  sortedPlaces().forEach((place) => {
+    const option = document.createElement("option");
+    option.value = place.id;
+    option.textContent = place.name;
+    officeSelect.appendChild(option);
+  });
+  if (placeId) {
+    officeSelect.value = placeId;
   }
   officeLabel.appendChild(officeSpan);
   officeLabel.appendChild(officeSelect);
@@ -1650,9 +2004,7 @@ function openIssueSheet(officeId) {
         preview.appendChild(img);
         preview.hidden = false;
       })
-      .catch(() => {
-        showMessage("مقدرتش أقرا الصورة دي. جرّب صورة تانية.", true);
-      });
+      .catch(() => showMessage("مقدرتش أقرا الصورة دي. جرّب صورة تانية.", true));
   });
   photoField.appendChild(photoInput);
   photoField.appendChild(preview);
@@ -1685,17 +2037,10 @@ function openIssueSheet(officeId) {
     }
   });
 
-  if (!state.offices.length) {
-    const hint = document.createElement("p");
-    hint.className = "hint-text";
-    hint.textContent = "لازم تضيف مكاتب الأول من الإعدادات.";
-    body.appendChild(hint);
-  }
   body.appendChild(form);
   document.getElementById("issueSheetBackdrop").hidden = false;
 }
 
-// تصغير الصورة قبل الحفظ عشان متاكلش مساحة الموبايل.
 function shrinkPhoto(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1737,6 +2082,19 @@ function isAndroidApp() {
   return /^\d+$/.test(ANDROID_BUILD_NUMBER);
 }
 
+// تسجيل الخروج
+function signOut() {
+  session = { role: "", cleanerId: "", authed: false, placePicked: false };
+  saveSession();
+  closeOfficeSheet();
+  closeIssueSheet();
+  setTab("board");
+  renderAll();
+  clearMessage();
+  showMessage("تم تسجيل الخروج. اختار مدير أو عامل نضافة تدخل تاني.");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 // ===== النسخ الاحتياطي =====
 function exportBackup() {
   try {
@@ -1761,12 +2119,11 @@ function importBackup(file) {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result));
-      if (!parsed || !Array.isArray(parsed.buildings) || !Array.isArray(parsed.offices)) {
+      if (!parsed || (!Array.isArray(parsed.places) && !Array.isArray(parsed.offices))) {
         showMessage("الملف ده مش نسخة من هاوس كيبنك.", true);
         return;
       }
-      state = Object.assign(emptyState(), parsed);
-      state.settings = Object.assign({ pin: DEFAULT_PIN, demo: false }, parsed.settings || {});
+      state = migrateState(parsed);
       saveState();
       renderAll();
       setTab("board");
@@ -1778,29 +2135,16 @@ function importBackup(file) {
   reader.readAsText(file);
 }
 
-// تسجيل الخروج: بيرجّعك لشاشة الدخول، ومش بيمسح أي بيانات أو دورات شغالة.
-function signOut() {
-  session = { role: "", cleanerId: "", authed: false };
-  saveSession();
-  closeOfficeSheet();
-  closeIssueSheet();
-  setTab("board");
-  renderAll();
-  clearMessage();
-  showMessage("تم تسجيل الخروج. اختار مدير أو عامل نضافة تدخل تاني.");
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
-
 // ===== ربط الأحداث =====
 function wireEvents() {
   document.getElementById("staffRoleButton").addEventListener("click", () => {
-    session = { role: "staff", cleanerId: "", authed: false };
+    session = { role: "staff", cleanerId: "", authed: false, placePicked: false };
     saveSession();
     renderGates();
   });
 
   document.getElementById("managerRoleButton").addEventListener("click", () => {
-    session = { role: "manager", cleanerId: "", authed: false };
+    session = { role: "manager", cleanerId: "", authed: false, placePicked: false };
     saveSession();
     renderGates();
     window.setTimeout(() => {
@@ -1812,15 +2156,28 @@ function wireEvents() {
   });
 
   document.getElementById("pinBackButton").addEventListener("click", () => {
-    session = { role: "", cleanerId: "", authed: false };
+    session = { role: "", cleanerId: "", authed: false, placePicked: false };
     saveSession();
     renderGates();
   });
 
   document.getElementById("staffGateBackButton").addEventListener("click", () => {
-    session = { role: "", cleanerId: "", authed: false };
+    session = { role: "", cleanerId: "", authed: false, placePicked: false };
     saveSession();
     renderGates();
+  });
+
+  document.getElementById("placeGateBackButton").addEventListener("click", () => {
+    session = { role: "staff", cleanerId: "", authed: false, placePicked: false };
+    saveSession();
+    renderGates();
+  });
+
+  document.getElementById("placeGateSkipButton").addEventListener("click", () => {
+    session.placePicked = true;
+    saveSession();
+    renderAll();
+    setTab("work");
   });
 
   document.getElementById("pinForm").addEventListener("submit", (event) => {
@@ -1833,24 +2190,11 @@ function wireEvents() {
       return;
     }
     input.value = "";
-    session = { role: "manager", cleanerId: "", authed: true };
+    session = { role: "manager", cleanerId: "", authed: true, placePicked: true };
     saveSession();
     clearMessage();
     renderAll();
     setTab("board");
-  });
-
-  document.getElementById("staffAddForm").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const input = document.getElementById("staffAddInput");
-    const cleaner = addCleaner(input.value);
-    if (cleaner) {
-      input.value = "";
-      session = { role: "staff", cleanerId: cleaner.id, authed: true };
-      saveSession();
-      renderAll();
-      setTab("work");
-    }
   });
 
   document.querySelectorAll("#mainTabs .tab").forEach((tab) => {
@@ -1871,55 +2215,72 @@ function wireEvents() {
     }
   });
 
+  document.getElementById("confirmYes").addEventListener("click", () => resolveConfirm(true));
+  document.getElementById("confirmNo").addEventListener("click", () => resolveConfirm(false));
+  document.getElementById("confirmCancelX").addEventListener("click", () => resolveConfirm(false));
+  document.getElementById("confirmBackdrop").addEventListener("click", (event) => {
+    if (event.target.id === "confirmBackdrop") {
+      resolveConfirm(false);
+    }
+  });
+
   document.getElementById("newIssueButton").addEventListener("click", () => {
-    if (!state.offices.length) {
-      showMessage("ضيف مكاتب الأول من الإعدادات.", true);
+    if (!state.places.length) {
+      showMessage("ضيف أماكن الأول من الإعدادات.", true);
       return;
     }
     openIssueSheet(null);
   });
 
+  // إضافة مكان (اسم أو أكتر في سطر واحد)
+  document.getElementById("placeAddForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const input = document.getElementById("placeNameInput");
+    const type = document.getElementById("placeTypeInput").value;
+    const buildingId = document.getElementById("placeBuildingInput").value || null;
+    const note = document.getElementById("placeNoteInput").value;
+    const added = addPlaces(input.value, type, buildingId, note);
+    if (added) {
+      input.value = "";
+      document.getElementById("placeNoteInput").value = "";
+      renderAll();
+      input.focus();
+    }
+  });
+
   document.getElementById("buildingForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    const name = document.getElementById("buildingNameInput").value.trim();
-    const floors = Math.max(1, Math.min(40, Number(document.getElementById("buildingFloorsInput").value) || 1));
-    const perFloor = Math.max(1, Math.min(60, Number(document.getElementById("buildingOfficesInput").value) || 1));
-    const start = Math.max(1, Math.min(999, Number(document.getElementById("buildingStartInput").value) || 1));
-    if (name.length < 2) {
-      showMessage("اكتب اسم المبنى.", true);
-      return;
-    }
-    addBuilding(name, floors, perFloor, start);
-    document.getElementById("buildingNameInput").value = "";
+    const input = document.getElementById("buildingNameInput");
+    addBuilding(input.value);
+    input.value = "";
     renderAll();
+    input.focus();
   });
 
-  document.getElementById("officeForm").addEventListener("submit", (event) => {
+  document.getElementById("staffAddForm").addEventListener("submit", (event) => {
     event.preventDefault();
-    const buildingId = document.getElementById("officeBuildingSelect").value;
-    const floor = Math.max(0, Math.min(40, Number(document.getElementById("officeFloorInput").value) || 1));
-    const name = document.getElementById("officeNameInput").value.trim();
-    if (name.length < 1) {
-      showMessage("اكتب اسم المكتب.", true);
-      return;
-    }
-    if (!buildingId) {
-      showMessage("ضيف مبنى الأول.", true);
-      return;
-    }
-    if (addSingleOffice(buildingId, floor, name)) {
-      document.getElementById("officeNameInput").value = "";
-      renderAll();
-    }
-  });
-
-  document.getElementById("staffManageForm").addEventListener("submit", (event) => {
-    event.preventDefault();
-    const input = document.getElementById("staffManageInput");
-    if (addCleaner(input.value)) {
+    const input = document.getElementById("staffAddInput");
+    const added = addCleaners(input.value);
+    if (added) {
       input.value = "";
       renderAll();
+      input.focus();
     }
+  });
+
+  document.getElementById("assignWorkerSelect").addEventListener("change", () => {
+    renderAssignSection();
+  });
+
+  document.getElementById("assignSaveButton").addEventListener("click", () => {
+    const workerId = document.getElementById("assignWorkerSelect").value;
+    if (!workerId) {
+      showMessage("ضيف عمال الأول.", true);
+      return;
+    }
+    const ids = Object.keys(assignSelection).filter((id) => assignSelection[id]);
+    assignMany(workerId, ids);
+    renderAll();
   });
 
   document.getElementById("checklistAddForm").addEventListener("submit", (event) => {
@@ -1957,11 +2318,13 @@ function wireEvents() {
   });
 
   document.getElementById("clearDemoButton").addEventListener("click", () => {
-    if (window.confirm("مسح البيانات التجريبية (المباني والمكاتب والعمال)؟")) {
-      clearDemoData();
-      renderAll();
-      setTab("settings");
-    }
+    askConfirm("تمسح البيانات التجريبية (الأماكن والمباني والعمال)؟").then((yes) => {
+      if (yes) {
+        clearDemoData();
+        renderAll();
+        setTab("settings");
+      }
+    });
   });
 
   document.getElementById("headerLogoutButton").addEventListener("click", signOut);
@@ -2017,7 +2380,7 @@ function setupWebUpdate() {
   }
   let registration = null;
   let announced = false;
-  let hadController = !!navigator.serviceWorker.controller;
+  const hadController = !!navigator.serviceWorker.controller;
 
   const applyWebUpdate = () => {
     let reloaded = false;
@@ -2050,12 +2413,7 @@ function setupWebUpdate() {
           return;
         }
         announced = true;
-        showUpdateBanner(
-          "فيه نسخة جديدة من هاوس كيبنك. اضغط تحديث عشان تشتغل عليها.",
-          "تحديث",
-          applyWebUpdate,
-          "web:" + latestVersion
-        );
+        showUpdateBanner("فيه نسخة جديدة من هاوس كيبنك. اضغط تحديث عشان تشتغل عليها.", "تحديث", applyWebUpdate, "web:" + latestVersion);
       })
       .catch(() => {});
   };
@@ -2088,7 +2446,6 @@ function setupWebUpdate() {
   });
 }
 
-// تطبيق أندرويد: بنقارن رقم البناء بآخر نسخة منشورة على GitHub.
 function setupAndroidUpdate() {
   if (!isAndroidApp()) {
     return;
@@ -2122,16 +2479,9 @@ function setupAndroidUpdate() {
       if (!Number.isFinite(latestBuild) || latestBuild <= ownBuild) {
         return;
       }
-      showUpdateBanner(
-        "نزلت نسخة جديدة من تطبيق هاوس كيبنك. نزّلها عشان يوصلك آخر تحديث.",
-        "تحميل النسخة الجديدة",
-        openLatestReleasePage,
-        "android:" + latestBuild
-      );
+      showUpdateBanner("نزلت نسخة جديدة من تطبيق هاوس كيبنك. نزّلها عشان يوصلك آخر تحديث.", "تحميل النسخة الجديدة", openLatestReleasePage, "android:" + latestBuild);
     })
-    .catch(() => {
-      clearTimer();
-    });
+    .catch(() => clearTimer());
 }
 
 // ===== البداية =====
@@ -2142,7 +2492,8 @@ function init() {
   loadSession();
   wireEvents();
   renderAll();
-  setTab(session.role === "staff" ? "work" : "board");
+  const inApp = (session.role === "manager" && session.authed) || (session.role === "staff" && session.cleanerId && session.placePicked);
+  setTab(inApp && session.role === "staff" ? "work" : "board");
   setupWebUpdate();
   setupAndroidUpdate();
 }
