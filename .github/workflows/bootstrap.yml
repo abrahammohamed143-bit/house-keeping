@@ -15,12 +15,14 @@ jobs:
 
       - name: Unpack project files
         run: |
-          tar -xzf site2.tar.gz
-          rm -f site.tar.gz site2.tar.gz
+          archive=$(ls -1 site*.tar.gz | head -1)
+          echo "unpacking $archive"
+          tar -xzf "$archive"
+          rm -f site*.tar.gz
           git config user.name "abrahammohamed143-bit"
           git config user.email "abrahammohamed143@gmail.com"
           git add -A
-          git commit -m "هاوس كيبنك: ملفات التطبيق كاملة" || echo "nothing to commit"
+          git commit -m "هاوس كيبنك: تحديث الملفات" || echo "nothing to commit"
           git push origin HEAD:main
 
       - name: Start the deploy and APK builds
