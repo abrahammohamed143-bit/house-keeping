@@ -4,7 +4,7 @@
 // الرقم ده بيتكتب تلقائيًا وقت بناء الـ APK، وبيستخدم للمقارنة بإشعار التحديث.
 const ANDROID_BUILD_NUMBER = "__ANDROID_BUILD_NUMBER__";
 // نسخة الملفات اللي شغالة دلوقتي. لازم تتغير مع CACHE_NAME في sw.js ومع ?v= في index.html.
-const APP_VERSION = "1";
+const APP_VERSION = "2";
 const UPDATE_DISMISSED_STORAGE_KEY = "houseKeepingUpdateDismissedV1";
 const LATEST_RELEASE_API_URL =
   "https://api.github.com/repos/abrahammohamed143-bit/house-keeping/releases/latest";
@@ -645,13 +645,31 @@ function renderStaffGate() {
       saveSession();
       clearMessage();
       renderAll();
+      setTab("work");
     });
     list.appendChild(button);
   });
 }
 
 // ===== الهيدر =====
+function currentUserName() {
+  if (session.role === "manager" && session.authed) {
+    return "مدير";
+  }
+  if (session.role === "staff" && session.cleanerId) {
+    return cleanerNameOf(session.cleanerId);
+  }
+  return "";
+}
+
 function renderHero() {
+  const userRow = document.getElementById("heroUser");
+  const userName = document.getElementById("heroUserName");
+  const name = currentUserName();
+  if (userRow && userName) {
+    userName.textContent = name ? "داخل كـ " + name : "";
+    userRow.hidden = !name;
+  }
   const pending = state.offices.filter((office) => {
     if (!isScheduledOn(office, todayKey())) {
       return false;
@@ -1760,6 +1778,19 @@ function importBackup(file) {
   reader.readAsText(file);
 }
 
+// تسجيل الخروج: بيرجّعك لشاشة الدخول، ومش بيمسح أي بيانات أو دورات شغالة.
+function signOut() {
+  session = { role: "", cleanerId: "", authed: false };
+  saveSession();
+  closeOfficeSheet();
+  closeIssueSheet();
+  setTab("board");
+  renderAll();
+  clearMessage();
+  showMessage("تم تسجيل الخروج. اختار مدير أو عامل نضافة تدخل تاني.");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 // ===== ربط الأحداث =====
 function wireEvents() {
   document.getElementById("staffRoleButton").addEventListener("click", () => {
@@ -1933,12 +1964,8 @@ function wireEvents() {
     }
   });
 
-  document.getElementById("logoutButton").addEventListener("click", () => {
-    session = { role: "", cleanerId: "", authed: false };
-    saveSession();
-    renderAll();
-    setTab("board");
-  });
+  document.getElementById("headerLogoutButton").addEventListener("click", signOut);
+  document.getElementById("logoutButton").addEventListener("click", signOut);
 }
 
 // ===== إشعار التحديث =====

@@ -4,7 +4,7 @@
   "description": "متابعة نضافة مكاتب الميناء: الحالة، التوزيع، التشيك ليست، والبلاغات",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "./?v=1",
+  "start_url": "./?v=2",
   "scope": "./",
   "display": "standalone",
   "background_color": "#edf1ec",
