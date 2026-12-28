@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f3b34" />
+    <meta name="description" content="هاوس كيبنك - نضافة مكاتب الميناء" />
+    <title>هاوس كيبنك</title>
+    <link rel="icon" href="icon.svg?v=1" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest?v=1" />
+    <link rel="stylesheet" href="styles.css?v=1" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="hero">
+        <div class="hero-text">
+          <p class="eyebrow" id="heroSubtitle">نضافة مكاتب الميناء</p>
+          <h1>هاوس كيبنك</h1>
+        </div>
+        <div class="hero-badge">
+          <span class="hero-badge-number" id="heroPendingCount">0</span>
+          <span class="hero-badge-label">فاضل النهارده</span>
+        </div>
+      </header>
+
+      <p id="appMessage" class="app-message" role="status" aria-live="polite" hidden></p>
+
+      <!-- اختيار نوع الدخول -->
+      <section id="roleGate" class="card gate" aria-label="اختيار نوع الدخول">
+        <h2 class="gate-title">انت مين؟</h2>
+        <p class="gate-hint">اختار عامل نضافة ولا مدير عشان تدخل.</p>
+        <div class="gate-actions">
+          <button id="staffRoleButton" class="primary-button" type="button">عامل نضافة</button>
+          <button id="managerRoleButton" class="secondary-button" type="button">مدير</button>
+        </div>
+      </section>
+
+      <!-- رقم المدير السري -->
+      <section id="pinGate" class="card gate" aria-label="رقم المدير" hidden>
+        <h2 class="gate-title">رقم المدير</h2>
+        <p class="gate-hint">اكتب الرقم السري بتاع المديرين.</p>
+        <form id="pinForm" class="form">
+          <input id="pinInput" class="text-input pin-input" type="tel" inputmode="numeric" autocomplete="off" placeholder="••••" maxlength="8" required />
+          <div class="form-actions">
+            <button class="primary-button" type="submit">دخول</button>
+            <button id="pinBackButton" class="secondary-button" type="button">رجوع</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- اختيار العامل -->
+      <section id="staffGate" class="card gate" aria-label="اختيار العامل" hidden>
+        <h2 class="gate-title">انت مين؟</h2>
+        <p class="gate-hint">اختار اسمك من القائمة، ولو مش موجود اكتبه.</p>
+        <div id="staffGateList" class="staff-gate-list"></div>
+        <form id="staffAddForm" class="form inline-form">
+          <input id="staffAddInput" class="text-input" type="text" autocomplete="off" placeholder="اكتب اسمك" />
+          <button class="primary-button" type="submit">إضافة</button>
+        </form>
+        <button id="staffGateBackButton" class="link-button" type="button">رجوع</button>
+      </section>
+
+      <!-- الشاشة الرئيسية -->
+      <section id="appMain" hidden>
+        <nav class="tabs" id="mainTabs" aria-label="أقسام التطبيق">
+          <button class="tab active" type="button" data-tab="board">اللوحة</button>
+          <button class="tab" type="button" data-tab="work">شغلي</button>
+          <button class="tab" type="button" data-tab="issues">بلاغات</button>
+          <button class="tab manager-only" type="button" data-tab="report">التقرير</button>
+          <button class="tab manager-only" type="button" data-tab="settings">إعدادات</button>
+        </nav>
+
+        <!-- اللوحة -->
+        <div id="tabBoard" class="tab-panel">
+          <div class="chips" id="boardFilters"></div>
+          <div class="board-summary" id="boardSummary"></div>
+          <div id="boardContent" class="board"></div>
+        </div>
+
+        <!-- شغلي -->
+        <div id="tabWork" class="tab-panel" hidden>
+          <div id="workHeader" class="work-header"></div>
+          <div id="workContent" class="board"></div>
+        </div>
+
+        <!-- البلاغات -->
+        <div id="tabIssues" class="tab-panel" hidden>
+          <div class="section-head">
+            <h2 class="section-title">البلاغات</h2>
+            <button id="newIssueButton" class="primary-button small-button" type="button">بلاغ جديد</button>
+          </div>
+          <div id="issueList" class="report-list"></div>
+        </div>
+
+        <!-- التقرير -->
+        <div id="tabReport" class="tab-panel" hidden>
+          <div class="chips" id="reportFilters"></div>
+          <div id="reportStats" class="stats-grid"></div>
+          <h2 class="section-title">مين نضّف إيه وامتى</h2>
+          <div id="reportList" class="report-list"></div>
+          <h2 class="section-title">بلاغات مفتوحة</h2>
+          <div id="reportIssues" class="report-list"></div>
+        </div>
+
+        <!-- الإعدادات -->
+        <div id="tabSettings" class="tab-panel" hidden>
+          <div class="card settings-card">
+            <h2 class="section-title">المباني والمكاتب</h2>
+            <div id="buildingList" class="building-list"></div>
+            <h3 class="sub-title">إضافة مبنى</h3>
+            <form id="buildingForm" class="form">
+              <label class="field">
+                <span>اسم المبنى</span>
+                <input id="buildingNameInput" class="text-input" type="text" autocomplete="off" placeholder="مثال: مبنى الإدارة" />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>عدد الأدوار</span>
+                  <input id="buildingFloorsInput" class="text-input" type="number" min="1" max="40" inputmode="numeric" value="2" />
+                </label>
+                <label class="field">
+                  <span>مكاتب في الدور</span>
+                  <input id="buildingOfficesInput" class="text-input" type="number" min="1" max="60" inputmode="numeric" value="4" />
+                </label>
+              </div>
+              <label class="field">
+                <span>أول رقم في الدور الأول</span>
+                <input id="buildingStartInput" class="text-input" type="number" min="1" max="999" inputmode="numeric" value="1" />
+              </label>
+              <button class="primary-button" type="submit">إضافة المبنى</button>
+            </form>
+            <h3 class="sub-title">إضافة مكتب واحد</h3>
+            <form id="officeForm" class="form">
+              <div class="field-row">
+                <label class="field">
+                  <span>المبنى</span>
+                  <select id="officeBuildingSelect" class="text-input"></select>
+                </label>
+                <label class="field">
+                  <span>الدور</span>
+                  <input id="officeFloorInput" class="text-input" type="number" min="0" max="40" inputmode="numeric" value="1" />
+                </label>
+              </div>
+              <label class="field">
+                <span>اسم المكتب</span>
+                <input id="officeNameInput" class="text-input" type="text" autocomplete="off" placeholder="مثال: مكتب المدير" />
+              </label>
+              <button class="primary-button" type="submit">إضافة المكتب</button>
+            </form>
+          </div>
+
+          <div class="card settings-card">
+            <h2 class="section-title">عمال النضافة</h2>
+            <div id="staffManageList" class="staff-manage-list"></div>
+            <form id="staffManageForm" class="form inline-form">
+              <input id="staffManageInput" class="text-input" type="text" autocomplete="off" placeholder="اسم العامل" />
+              <button class="primary-button" type="submit">إضافة</button>
+            </form>
+          </div>
+
+          <div class="card settings-card">
+            <h2 class="section-title">بنود التشيك ليست</h2>
+            <p class="hint-text">دي البنود اللي بتظهر لكل مكتب في كل دورة نضافة.</p>
+            <div id="checklistManageList" class="checklist-manage-list"></div>
+            <form id="checklistAddForm" class="form inline-form">
+              <input id="checklistAddInput" class="text-input" type="text" autocomplete="off" placeholder="بند جديد" />
+              <button class="primary-button" type="submit">إضافة</button>
+            </form>
+          </div>
+
+          <div class="card settings-card">
+            <h2 class="section-title">رقم المدير</h2>
+            <form id="pinChangeForm" class="form inline-form">
+              <input id="newPinInput" class="text-input" type="tel" inputmode="numeric" maxlength="8" placeholder="رقم سري جديد" />
+              <button class="primary-button" type="submit">تغيير</button>
+            </form>
+            <p class="hint-text">الرقم ده بيتغير على الجهاز ده، فقوله للمديرين التانيين.</p>
+          </div>
+
+          <div class="card settings-card">
+            <h2 class="section-title">البيانات</h2>
+            <p class="hint-text">البيانات محفوظة على الموبايل بس. خد نسخة احتياطية قبل ما تغيّر الموبايل.</p>
+            <div class="form-actions">
+              <button id="exportButton" class="secondary-button" type="button">تنزيل نسخة</button>
+              <button id="importButton" class="secondary-button" type="button">استرجاع نسخة</button>
+            </div>
+            <input id="importFileInput" type="file" accept="application/json,.json" hidden />
+            <button id="clearDemoButton" class="ghost-button danger full-button" type="button">مسح البيانات التجريبية</button>
+          </div>
+
+          <button id="logoutButton" class="link-button danger" type="button">خروج من الحساب</button>
+          <p class="version-line" id="versionLine"></p>
+        </div>
+      </section>
+    </main>
+
+    <!-- شيت المكتب -->
+    <div id="officeSheetBackdrop" class="sheet-backdrop" hidden>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="officeSheetTitle">
+        <div class="sheet-head">
+          <h2 id="officeSheetTitle">المكتب</h2>
+          <button id="officeSheetClose" class="sheet-close" type="button" aria-label="إغلاق">×</button>
+        </div>
+        <div id="officeSheetBody" class="sheet-body"></div>
+      </div>
+    </div>
+
+    <!-- شيت البلاغ -->
+    <div id="issueSheetBackdrop" class="sheet-backdrop" hidden>
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="issueSheetTitle">
+        <div class="sheet-head">
+          <h2 id="issueSheetTitle">بلاغ جديد</h2>
+          <button id="issueSheetClose" class="sheet-close" type="button" aria-label="إغلاق">×</button>
+        </div>
+        <div id="issueSheetBody" class="sheet-body"></div>
+      </div>
+    </div>
+
+    <div id="updateBanner" class="update-banner" role="status" aria-live="polite" hidden>
+      <p id="updateBannerText" class="update-banner-text"></p>
+      <div class="update-banner-actions">
+        <button id="updateBannerButton" class="primary-button update-banner-button" type="button">تحديث</button>
+        <button id="updateBannerClose" class="secondary-button update-banner-close" type="button" aria-label="إغلاق الإشعار">×</button>
+      </div>
+    </div>
+
+    <script src="app.js?v=1"></script>
+  </body>
+</html>
