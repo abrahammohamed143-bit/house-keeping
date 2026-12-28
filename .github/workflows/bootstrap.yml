@@ -15,8 +15,8 @@ jobs:
 
       - name: Unpack project files
         run: |
-          tar -xzf site.tar.gz
-          rm -f site.tar.gz
+          tar -xzf site2.tar.gz
+          rm -f site.tar.gz site2.tar.gz
           git config user.name "abrahammohamed143-bit"
           git config user.email "abrahammohamed143@gmail.com"
           git add -A
