@@ -2098,11 +2098,25 @@ function signOut() {
 // ===== النسخ الاحتياطي =====
 function exportBackup() {
   try {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const json = JSON.stringify(state, null, 2);
+    const filename = "house-keeping-" + todayKey() + ".json";
+    // جوه تطبيق أندرويد: بنبعت الملف للجسر الأصلي عشان يتحفظ ويشارك كملف حقيقي
+    const bridge = window.HouseKeepingAndroid;
+    if (bridge && typeof bridge.saveBackup === "function") {
+      const bytes = new TextEncoder().encode(json);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+      }
+      bridge.saveBackup(filename, btoa(binary));
+      showMessage("جهزت النسخة الاحتياطية — اختار المكان اللي تحفظ فيه.");
+      return;
+    }
+    const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "house-keeping-" + todayKey() + ".json";
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
