@@ -49,15 +49,38 @@ jobs:
         working-directory: android
         run: gradle --no-daemon :app:assembleDebug
 
-      - name: Prepare APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk ./house-keeping.apk
+      # التوقيع بمفتاح التطبيق الثابت (سِر في الريبو). كل نسخة بتتوقّع بنفس المفتاح،
+      # فالتحديث بيركب فوق القديم والبيانات بتفضل. لو البصمة اتغيرت، البناء بيفشل.
+      - name: Sign APK with the app fixed key
+        env:
+          KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+        run: |
+          set -e
+          [ -n "$KEYSTORE_B64" ] || { echo "secret SIGNING_KEYSTORE_B64 is missing"; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+          echo "build-tools: $BT"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          cp android/app/build/outputs/apk/debug/app-debug.apk unsigned.apk
+          "$BT/zipalign" -f -p 4 unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.p12" --ks-type PKCS12 \
+            --ks-pass pass:"$KEYSTORE_PASSWORD" --ks-key-alias housekeeping \
+            --key-pass pass:"$KEYSTORE_PASSWORD" \
+            --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+            --out house-keeping.apk aligned.apk
+          DIGEST=$("$BT/apksigner" verify --print-certs house-keeping.apk | grep -i "SHA-256 digest" | head -1 | sed 's/.*digest: *//' | tr -d ':' | tr 'A-F' 'a-f')
+          echo "signing certificate sha256: $DIGEST"
+          [ "$DIGEST" = "c045060e02c2c2da9e93699b7c1cd91cb488249645eab2b9f6c70cb7088154c3" ] || { echo "unexpected signing key: التوقيع اتغير عن مفتاح التطبيق الثابت"; exit 1; }
 
       - name: Publish downloadable APK release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "apk-build-${GITHUB_RUN_NUMBER}" ./house-keeping.apk \
+          set -e
+          TAG="apk-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" ./house-keeping.apk \
             --repo "${GITHUB_REPOSITORY}" \
             --title "هاوس كيبنك APK - ${GITHUB_RUN_NUMBER}" \
-            --notes "نسخة Android قابلة للتثبيت من آخر تحديث لبرنامج هاوس كيبنك." \
-            --latest
+            --notes "نسخة Android قابلة للتثبيت من آخر تحديث لبرنامج هاوس كيبنك. موقّعة بمفتاح التطبيق الثابت — بتركب فوق النسخة اللي قبلها." \
+            --latest \
+          || gh release upload "$TAG" ./house-keeping.apk --clobber --repo "${GITHUB_REPOSITORY}"
