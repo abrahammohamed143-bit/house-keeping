@@ -11,6 +11,14 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
+
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+import java.io.FileOutputStream;
 
 import java.util.ArrayList;
 
@@ -68,6 +76,9 @@ public class MainActivity extends Activity {
             }
         });
 
+        // الجسر: بيخلي صفحة التطبيق تقدر تحفظ النسخة الاحتياطية كملف وتشاركها
+        webView.addJavascriptInterface(new AndroidBridge(), "HouseKeepingAndroid");
+
         setContentView(webView);
         webView.loadUrl(APP_ASSET_PREFIX + "index.html");
     }
@@ -120,5 +131,61 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    private void showToast(final String message) {
+        runOnUiThread(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show());
+    }
+
+    private String safeFileName(String filename) {
+        if (filename == null || filename.trim().isEmpty()) {
+            return "backup.json";
+        }
+        String cleaned = filename.replace("/", "-").replace("\\", "-").trim();
+        return cleaned.isEmpty() ? "backup.json" : cleaned;
+    }
+
+    /** الجسر بين الصفحة وأندرويد: حفظ النسخة الاحتياطية كملف ومشاركتها. */
+    private class AndroidBridge {
+
+        @JavascriptInterface
+        public void saveBackup(final String filename, final String base64) {
+            if (base64 == null || base64.isEmpty()) {
+                showToast("النسخة الاحتياطية فاضية");
+                return;
+            }
+            final byte[] bytes;
+            try {
+                bytes = Base64.decode(base64, Base64.DEFAULT);
+            } catch (IllegalArgumentException error) {
+                showToast("النسخة الاحتياطية مش سليمة");
+                return;
+            }
+            runOnUiThread(() -> {
+                try {
+                    File dir = new File(getCacheDir(), "shared");
+                    if (!dir.exists() && !dir.mkdirs()) {
+                        showToast("مش عارف أجهز الملف");
+                        return;
+                    }
+                    File file = new File(dir, safeFileName(filename));
+                    FileOutputStream output = new FileOutputStream(file);
+                    output.write(bytes);
+                    output.close();
+
+                    Uri uri = FileProvider.getUriForFile(
+                            MainActivity.this,
+                            getPackageName() + ".fileprovider",
+                            file);
+                    Intent intent = new Intent(Intent.ACTION_SEND);
+                    intent.setType("application/json");
+                    intent.putExtra(Intent.EXTRA_STREAM, uri);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivity(Intent.createChooser(intent, "حفظ النسخة الاحتياطية"));
+                } catch (Exception error) {
+                    showToast("مش عارف أجهز الملف للمشاركة");
+                }
+            });
+        }
     }
 }
